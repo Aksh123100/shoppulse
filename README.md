@@ -55,6 +55,8 @@ shoppulse/
 
 Get a free Groq API key at https://console.groq.com.
 
+> **Note:** This project uses Groq's free tier (8,000 tokens/min, 30 requests/min). If the AI agent stops responding or returns an error, the rate limit may be temporarily exhausted — wait a minute and try again. The opportunity feed and all non-AI features will continue working normally since they run on pure SQL.
+
 ---
 
 ### 1. Clone the repo
