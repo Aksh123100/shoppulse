@@ -3,11 +3,11 @@ services:
     name: shoppulse-backend
     rootDir: backend
     runtime: python
-    buildCommand: pip install -r requirements.txt
+    buildCommand: pip install -r backend/requirements.txt
     startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
     envVars:
       - key: DATABASE_URL
-        sync: false        # paste your Neon connection string in Render dashboard
+        sync: false
       - key: GROQ_API_KEY
         sync: false
       - key: GROQ_WATCHING_KEY
@@ -21,7 +21,7 @@ services:
     name: shoppulse-channel-stub
     rootDir: channel-stub
     runtime: python
-    buildCommand: pip install -r requirements.txt
+    buildCommand: pip install -r channel-stub/requirements.txt
     startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
     envVars:
       - key: CRM_CALLBACK_URL
