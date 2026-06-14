@@ -4,7 +4,7 @@ const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000'
 
 const api = axios.create({
   baseURL: API_URL,
-  timeout: 30000,
+  timeout: 60000, // 60s for AI agent calls
 })
 
 // Customers
@@ -26,9 +26,10 @@ export const createCampaign = (payload) => api.post('/campaigns', payload)
 export const sendCampaign = (id) => api.post(`/campaigns/${id}/send`)
 export const getCampaignLive = (id) => api.get(`/campaigns/${id}/live`)
 
-// Agent
-export const thinkAgent = (payload) => api.post('/agent/think', payload)
-export const draftMessages = (payload) => api.post('/agent/message-draft', payload)
+// Agent — Day 2/3 endpoints
+export const agentChat = (payload) => api.post('/agent/chat', payload)
+export const agentRecommendations = () => api.get('/agent/recommendations')
+export const agentCreateCampaign = (payload) => api.post('/agent/create-campaign', payload)
 
 // Replies
 export const getFlaggedReplies = () => api.get('/replies/flagged')

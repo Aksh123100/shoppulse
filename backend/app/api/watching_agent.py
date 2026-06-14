@@ -27,7 +27,7 @@ from app.core.database import SessionLocal
 from app.models.models import (
     Campaign, CampaignMessage, CustomerReply,
     CampaignMemory, Customer,
-    CampaignStatus, MessageStatus, ReplyType
+    CampaignStatus, MessageStatus, ReplyType, LifecycleStage
 )
 
 load_dotenv()
@@ -39,7 +39,7 @@ load_dotenv()
 # Get free key at: console.groq.com
 # ─────────────────────────────────────────────
 groq_client = OpenAI(
-    api_key=os.environ.get("GROQ_API_KEY", ""),
+    api_key=os.environ.get("GROQ_WATCHING_KEY") or os.environ.get("GROQ_API_KEY"),
     base_url="https://api.groq.com/openai/v1"
 )
 
@@ -160,15 +160,9 @@ In 2 sentences: what might be wrong and what should the marketer do right now?""
 # ─────────────────────────────────────────────
 # JOB 2: OPPORTUNITY SCANNER
 #
-# DETECTION  → pure SQL aggregates — no AI
-#   Counts customers per stage, sums their spend
-#   This is just SELECT COUNT + SUM queries
-#
-# TEXT       → Groq writes the 3 opportunity card descriptions
-#   But ONLY if cache is older than 30 minutes
-#   So Groq fires ~48 times/day max, not 1440 times
-#
-# opportunity_cache is an in-memory dict shared with opportunities.py
+# Pure SQL — no Groq needed.
+# Builds 3 opportunity cards directly from customer lifecycle counts.
+# Runs every 60s. opportunity_cache is shared with opportunities.py.
 # ─────────────────────────────────────────────
 
 opportunity_cache = {
@@ -202,47 +196,68 @@ async def opportunity_scanner():
         # Always update raw stats (pure SQL, free)
         opportunity_cache["raw_stats"] = segments
 
-        # ── CHECK CACHE AGE ──
-        last_updated = opportunity_cache.get("last_updated")
-        if last_updated:
-            age_minutes = (datetime.utcnow() - last_updated).seconds / 60
-            if age_minutes < CACHE_TTL_MINUTES:
-                # Cache is fresh — skip Groq entirely this run
-                return
+        # ── PURE SQL OPPORTUNITY CARDS — no Groq needed ──
+        now = datetime.utcnow()
+        opportunities = []
 
-        # ── GROQ CALLED ONLY HERE — cache is stale or empty ──
-        # ── GROQ CALLED ONLY HERE — cache is stale or empty ──
-        at_risk = segments["at_risk"]
-        churned = segments["churned"]
-        loyal   = segments["loyal"]
+        # Card 1: At-risk customers
+        at_risk_customers = db.query(Customer)\
+            .filter(Customer.lifecycle_stage == LifecycleStage.at_risk).all()
+        if at_risk_customers:
+            count = len(at_risk_customers)
+            revenue = round(sum(c.total_spend or 0 for c in at_risk_customers) * 0.15, 2)
+            days_list = [(now - c.last_purchase_date).days for c in at_risk_customers if c.last_purchase_date]
+            avg_days = round(sum(days_list) / len(days_list)) if days_list else 0
+            opportunities.append({
+                "id": "opp-at-risk",
+                "title": "High-Value At-Risk Customers",
+                "subtitle": f"{count} customers averaging {avg_days} days inactive",
+                "revenue_at_stake": revenue,
+                "customer_count": count,
+                "urgency": "high" if count > 50 else "medium",
+                "opportunity_type": "lapsed",
+                "ai_reasoning": f"{count} at-risk customers haven't returned. Average inactivity: {avg_days} days. Revenue at stake: ₹{revenue:,.0f}.",
+                "recommended_channel": "whatsapp",
+            })
 
-        prompt = f"""You must respond with ONLY a JSON array, nothing else. No explanation, no markdown.
+        # Card 2: Churned customers
+        churned_customers = db.query(Customer)\
+            .filter(Customer.lifecycle_stage == LifecycleStage.churned).all()
+        if churned_customers:
+            count = len(churned_customers)
+            revenue = round(sum(c.total_spend or 0 for c in churned_customers) * 0.15, 2)
+            opportunities.append({
+                "id": "opp-churned",
+                "title": "Churned Customers Worth Winning Back",
+                "subtitle": f"{count} customers who haven't ordered in 90+ days",
+                "revenue_at_stake": revenue,
+                "customer_count": count,
+                "urgency": "high" if count > 30 else "medium",
+                "opportunity_type": "retry",
+                "ai_reasoning": f"{count} churned customers with ₹{revenue:,.0f} recovery potential. A strong re-engagement offer could win back 15-20%.",
+                "recommended_channel": "sms",
+            })
 
-Brew & Co. coffee chain data:
-- At-risk customers: {at_risk['count']}, total spend ₹{at_risk['total_spend']:,.0f}
-- Churned customers: {churned['count']}, total spend ₹{churned['total_spend']:,.0f}
-- Loyal customers: {loyal['count']}, total spend ₹{loyal['total_spend']:,.0f}
+        # Card 3: Loyal customers primed for upsell
+        loyal_customers = db.query(Customer)\
+            .filter(Customer.lifecycle_stage == LifecycleStage.loyal,
+                    Customer.order_count >= 6).all()
+        if loyal_customers:
+            count = len(loyal_customers)
+            revenue = round(sum(c.total_spend or 0 for c in loyal_customers) * 0.10, 2)
+            opportunities.append({
+                "id": "opp-loyal-upsell",
+                "title": "Loyal Customers Ready for Subscription",
+                "subtitle": f"{count} regulars ordering 6+ times",
+                "revenue_at_stake": revenue,
+                "customer_count": count,
+                "urgency": "medium",
+                "opportunity_type": "primed",
+                "ai_reasoning": f"{count} loyal customers are prime candidates for a subscription pitch. Best time to convert is between order 6 and 10.",
+                "recommended_channel": "whatsapp",
+            })
 
-Respond with exactly this structure:
-[{{"title": "string", "rupees": 50000, "urgency": "high", "action": "string", "segment": "at_risk", "reasoning": "string"}}, {{"title": "string", "rupees": 30000, "urgency": "medium", "action": "string", "segment": "loyal", "reasoning": "string"}}, {{"title": "string", "rupees": 20000, "urgency": "low", "action": "string", "segment": "churned", "reasoning": "string"}}]"""
-
-        raw = groq_generate(prompt, max_tokens=600)
-        print(f"[WatchingAgent] raw response: {raw[:200]}") 
-
-        cleaned = raw.strip()
-        if "```" in cleaned:
-            cleaned = cleaned.split("```")[1]
-            if cleaned.startswith("json"):
-                cleaned = cleaned[4:]
-            cleaned = cleaned.strip()
-
-        start = cleaned.find("[")
-        end = cleaned.rfind("]") + 1
-        if start == -1 or end == 0:
-            raise ValueError("No JSON array found in response")
-        cleaned = cleaned[start:end]
-
-        opportunities = json.loads(cleaned)
+        opportunities.sort(key=lambda x: x["revenue_at_stake"], reverse=True)
         opportunity_cache["opportunities"] = opportunities
         opportunity_cache["last_updated"] = datetime.utcnow()
         print(f"[WatchingAgent] Opportunity cache refreshed")

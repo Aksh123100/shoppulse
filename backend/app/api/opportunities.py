@@ -12,6 +12,7 @@ from datetime import datetime, timedelta
 
 from app.core.database import get_db
 from app.models.models import Customer, Order, LifecycleStage
+from app.api.watching_agent import get_cached_opportunities
 
 router = APIRouter(prefix="/opportunities", tags=["opportunities"])
 
@@ -19,9 +20,20 @@ router = APIRouter(prefix="/opportunities", tags=["opportunities"])
 @router.get("")
 def get_opportunities(db: Session = Depends(get_db)):
     """
-    Returns 2-3 ranked revenue opportunities.
-    Each opportunity has: title, urgency, rupee value at stake, segment size, rationale.
+    Returns ranked revenue opportunities.
+    Serves from the WatchingAgent cache when available; falls back to SQL.
     """
+    cache = get_cached_opportunities()
+    cached_opps = cache.get("opportunities", [])
+
+    if cached_opps:
+        return {
+            "opportunities": cached_opps,
+            "source": "watching_agent_cache",
+            "last_updated": cache.get("last_updated"),
+        }
+
+    # SQL fallback — used on fresh restart before the first scan completes
     opportunities = []
 
     # Opportunity 1: High-value at-risk customers
@@ -42,7 +54,7 @@ def get_opportunities(db: Session = Depends(get_db)):
         urgency = "critical" if avg_days_since >= 65 else ("high" if avg_days_since >= 50 else "medium")
 
         opportunities.append({
-            "id": "opp-at-risk-high-value",
+            "id": "opp-at-risk",
             "title": "High-value customers going silent",
             "subtitle": f"{len(at_risk)} shoppers who spent ₹500+ haven't returned in {avg_days_since} days on average",
             "urgency": urgency,
@@ -120,6 +132,7 @@ def get_opportunities(db: Session = Depends(get_db)):
 
     return {
         "opportunities": opportunities,
+        "source": "sql_fallback",
         "total_revenue_at_stake": round(total_revenue_at_stake),
         "total_customers": total_customers,
         "last_scanned": datetime.utcnow().isoformat(),

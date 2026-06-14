@@ -12,8 +12,8 @@ from typing import Optional
 
 from app.core.database import get_db
 from app.models.models import (
-    CampaignMessage, CustomerReply, Campaign,
-    MessageStatus, CampaignStatus, ReplyType
+    CampaignMessage, CustomerReply, Campaign, Customer,
+    MessageStatus, CampaignStatus, ReplyType, LifecycleStage
 )
 import uuid
 
@@ -75,6 +75,14 @@ def handle_delivery_callback(payload: DeliveryCallback, db: Session = Depends(ge
             msg.clicked_at = now
         elif payload.status == "purchased":
             msg.purchased_at = now
+            customer = db.query(Customer).filter(Customer.id == msg.customer_id).first()
+            if customer:
+                customer.health_score = min(100, (customer.health_score or 50) + 20)
+                customer.last_purchase_date = now
+                if (customer.order_count and customer.order_count >= 8) or (customer.total_spend or 0) >= 2000:
+                    customer.lifecycle_stage = LifecycleStage.loyal
+                else:
+                    customer.lifecycle_stage = LifecycleStage.growing
         elif payload.status == "failed":
             msg.failed_at = now
 

@@ -60,6 +60,10 @@ class CreateCampaignRequest(BaseModel):
 # Much simpler than Gemini's protos format
 # ─────────────────────────────────────────────
 
+def _nullable(t, **kwargs):
+    """Return a schema property that accepts the given type or null."""
+    return {"type": [t, "null"], **kwargs}
+
 TOOLS = [
     {
         "type": "function",
@@ -73,14 +77,11 @@ TOOLS = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "lifecycle_stage": {
-                        "type": "string",
-                        "description": "Filter by lifecycle stage: new, growing, loyal, at_risk, churned"
-                    },
-                    "min_health_score": {"type": "number", "description": "Minimum health score (0-100)"},
-                    "max_health_score": {"type": "number", "description": "Maximum health score (0-100)"},
-                    "days_since_purchase": {"type": "integer", "description": "Customers inactive for this many days"},
-                    "min_spend": {"type": "number", "description": "Minimum total lifetime spend in rupees"}
+                    "lifecycle_stage": _nullable("string", description="Filter by lifecycle stage: new, growing, loyal, at_risk, churned"),
+                    "min_health_score": _nullable("number", description="Minimum health score (0-100)"),
+                    "max_health_score": _nullable("number", description="Maximum health score (0-100)"),
+                    "days_since_purchase": _nullable("integer", description="Customers inactive for this many days"),
+                    "min_spend": _nullable("number", description="Minimum total lifetime spend in rupees"),
                 }
             }
         }
@@ -100,22 +101,21 @@ TOOLS = [
         }
     },
     {
-    "type": "function",
-    "function": {
-        "name": "get_campaign_history",
-        "description": (
-            "Get past completed campaigns and their learnings. "
-            "Always call this before recommending a new campaign to avoid repeating mistakes."
-        ),
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "segment_type": {"type": "string", "description": "Filter: lapsed, primed, retry, custom"}
+        "type": "function",
+        "function": {
+            "name": "get_campaign_history",
+            "description": (
+                "Get past completed campaigns and their learnings. "
+                "Always call this before recommending a new campaign to avoid repeating mistakes."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "segment_type": _nullable("string", description="Filter: lapsed, primed, retry, custom. Omit to get all."),
+                }
             }
         }
-    }
-},
-
+    },
     {
         "type": "function",
         "function": {
@@ -125,7 +125,7 @@ TOOLS = [
                 "type": "object",
                 "properties": {
                     "lifecycle_stage": {"type": "string", "description": "at_risk, churned, new, growing, or loyal"},
-                    "days_since_purchase": {"type": "integer", "description": "Only count customers inactive this many days"}
+                    "days_since_purchase": _nullable("integer", description="Only count customers inactive this many days"),
                 },
                 "required": ["lifecycle_stage"]
             }
@@ -153,10 +153,10 @@ TOOLS = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "lifecycle_stage": {"type": "string"},
-                    "min_spend": {"type": "number"},
-                    "days_since_purchase": {"type": "integer"},
-                    "min_health_score": {"type": "number"}
+                    "lifecycle_stage": _nullable("string"),
+                    "min_spend": _nullable("number"),
+                    "days_since_purchase": _nullable("integer"),
+                    "min_health_score": _nullable("number"),
                 }
             }
         }
@@ -173,11 +173,13 @@ TOOLS = [
                 "type": "object",
                 "properties": {
                     "name": {"type": "string"},
-                    "lifecycle_stage": {"type": "string"},
+                    "lifecycle_stage": _nullable("string"),
                     "message_template": {"type": "string", "description": "Message with {name}, {days} placeholders"},
                     "channel": {"type": "string", "description": "whatsapp or sms"},
                     "opportunity_type": {"type": "string", "description": "lapsed, primed, retry, or custom"},
-                    "ai_reasoning": {"type": "string"}
+                    "ai_reasoning": {"type": "string"},
+                    "min_spend": _nullable("number"),
+                    "days_since_purchase": _nullable("integer"),
                 },
                 "required": ["name", "message_template", "channel", "opportunity_type", "ai_reasoning"]
             }
@@ -393,7 +395,7 @@ def execute_create_campaign(params: dict, db: Session) -> dict:
         opportunity_type=params["opportunity_type"],
         segment_criteria=criteria, total_customers=len(customer_ids),
         status=CampaignStatus.draft, ai_reasoning=params.get("ai_reasoning", ""),
-        estimated_revenue=0.0, created_at=datetime.utcnow()
+        estimated_revenue=round(segment_result.get('total_spend_rupees', 0.0) * 0.15, 2), created_at=datetime.utcnow()
     )
     db.add(campaign)
     db.flush()
@@ -476,6 +478,8 @@ def coerce_tool_input(tool_name: str, tool_input: dict) -> dict:
 
     coerced = {}
     for k, v in tool_input.items():
+        if v is None:
+            continue  # drop nulls — optional fields, not needed by SQL queries
         if k in integer_fields and isinstance(v, str):
             try:
                 coerced[k] = int(v)
@@ -518,15 +522,25 @@ def run_react_loop(messages: list, db: Session, max_iterations: int = 10) -> str
 
 Your job: help the marketer reach the right customers with the right message at the right time.
 
-Always:
-- Frame everything in rupees (₹), not just percentages
-- Check campaign history before recommending — don't repeat past mistakes
-- Be specific: segment size, revenue at stake, channel recommendation
-- When creating campaigns, always confirm segment + message with marketer first
+RULES — follow strictly:
 
-You have 8 tools. Use them in sequence to build a complete picture before answering.
-Never hallucinate customer data — always use tools to get real numbers.
+TURN DETECTION:
+- If the conversation history is empty or has 1 message → this is a FRESH REQUEST. Follow the fresh request flow.
+- If conversation history has 2+ messages AND the latest user message is a confirmation ("go ahead", "create it", "yes", "build it", "confirm", "do it") → this is a CONFIRMATION TURN. Follow the confirmation flow.
 
+FRESH REQUEST FLOW (first turn only):
+1. Call get_campaign_history first to reference past learnings.
+2. Call get_customers or calculate_revenue_at_risk to get real numbers.
+3. Propose the campaign plan. Include a '📊 Past learning:' line if any past campaigns exist.
+4. Do NOT call create_campaign on the first turn. Propose first, wait for confirmation.
+5. Do NOT make more than 3 tool calls before responding.
+
+CONFIRMATION FLOW (user confirmed the plan):
+1. Call create_campaign IMMEDIATELY using the segment criteria and message already discussed.
+2. Do NOT re-run get_campaign_history, get_customers, or calculate_revenue_at_risk.
+3. After create_campaign succeeds, tell the user the campaign name and that they can send it from the Campaigns page.
+
+Always frame numbers in rupees (₹). Never hallucinate data — use tools for real numbers.
 Tone: direct, data-driven, brief."""
 
     # Build OpenAI-format messages list
@@ -542,14 +556,20 @@ Tone: direct, data-driven, brief."""
     while iteration < max_iterations:
         iteration += 1
 
-        response = client.chat.completions.create(
-            model=GROQ_MODEL,
-            messages=openai_messages,
-            tools=TOOLS,
-            tool_choice="auto",  # let the model decide when to call tools
-            max_tokens=2048,
-            temperature=0.2,
-        )
+        try:
+            response = client.chat.completions.create(
+                model=GROQ_MODEL,
+                messages=openai_messages,
+                tools=TOOLS,
+                tool_choice="auto",
+                max_tokens=2048,
+                temperature=0.2,
+            )
+        except Exception as e:
+            err = str(e)
+            if "413" in err or "rate_limit" in err.lower() or "tokens" in err.lower():
+                return "I hit a token limit on this request. Try a shorter question or ask about a smaller segment."
+            return f"AI service error: {err[:200]}"
 
         response_message = response.choices[0].message
 
@@ -565,6 +585,7 @@ Tone: direct, data-driven, brief."""
             tool_name  = tool_call.function.name
             tool_input = json.loads(tool_call.function.arguments)
             result_str = run_tool(tool_name, tool_input, db)
+            result_str = result_str[:1500]  # guard against Groq 8k TPM limit
 
             # Add tool result — OpenAI format
             openai_messages.append({
@@ -581,10 +602,27 @@ Tone: direct, data-driven, brief."""
 # ─────────────────────────────────────────────
 
 @router.post("/chat")
-async def agent_chat(req: ChatRequest, db: Session = Depends(get_db)):
+async def agent_chat(req: ChatRequest):
+    import asyncio
+    from functools import partial
+    from app.core.database import SessionLocal
+
     messages = list(req.conversation_history)
     messages.append({"role": "user", "content": req.message})
-    response_text = run_react_loop(messages, db)
+
+    if len(messages) > 6:
+        messages = messages[-6:]
+
+    def _run_in_thread():
+        # Fresh session per thread — SQLAlchemy sessions are not thread-safe
+        thread_db = SessionLocal()
+        try:
+            return run_react_loop(messages, thread_db)
+        finally:
+            thread_db.close()
+
+    loop = asyncio.get_event_loop()
+    response_text = await loop.run_in_executor(None, _run_in_thread)
     messages.append({"role": "assistant", "content": response_text})
     return {"response": response_text, "conversation_history": messages}
 

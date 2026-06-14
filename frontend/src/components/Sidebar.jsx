@@ -3,8 +3,8 @@ import { Zap, BarChart3, Users, Send, Clock, MessageSquare } from 'lucide-react'
 
 const navItems = [
   { to: '/', icon: Zap, label: 'Opportunities', end: true },
+  { to: '/campaigns', icon: BarChart3, label: 'Campaigns', end: true },
   { to: '/campaigns/new', icon: Send, label: 'New Campaign' },
-  { to: '/campaigns', icon: BarChart3, label: 'Campaigns' },
   { to: '/customers', icon: Users, label: 'Customers' },
   { to: '/replies', icon: MessageSquare, label: 'Replies' },
 ]

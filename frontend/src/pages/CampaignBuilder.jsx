@@ -1,211 +1,396 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
-import { previewSegment, createCampaign, sendCampaign } from '../lib/api'
+import { agentChat, sendCampaign, getCampaigns } from '../lib/api'
 import { formatRupees } from '../lib/utils'
-import { Sparkles, Send, Users, ArrowLeft } from 'lucide-react'
+import {
+  ArrowLeft, Send, Sparkles, Bot, User, Zap, Loader, CheckCircle
+} from 'lucide-react'
 
-// Day 1: Basic campaign builder shell.
-// Day 2: This becomes the AI-powered campaign builder with the Thinking Agent.
+const SUGGESTED_PROMPTS = [
+  "Win back customers who haven't ordered in 30+ days",
+  "Reward our top loyal customers with an exclusive offer",
+  "Re-engage churned customers with a discount",
+  "Target high-value at-risk customers before they lapse",
+]
+
+// Detect if the agent's text response mentions a campaign was created.
+// The agent says things like "Campaign 'Win-Back June' created with 43 messages."
+// We parse the campaign name from that text, then look it up via the campaigns API.
+function extractCampaignName(text) {
+  // Matches: Campaign 'Foo Bar' created  OR  Campaign "Foo Bar" created
+  const match = text.match(/[Cc]ampaign ['"](.+?)['"]\s+created/i)
+  return match ? match[1] : null
+}
 
 export default function CampaignBuilder() {
   const location = useLocation()
   const navigate = useNavigate()
   const opportunity = location.state?.opportunity
 
-  const [name, setName] = useState(opportunity ? `${opportunity.title} — ${new Date().toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}` : '')
-  const [criteria, setCriteria] = useState(opportunity?.segment_criteria || {})
-  const [preview, setPreview] = useState(null)
-  const [previewing, setPreviewing] = useState(false)
-  const [creating, setCreating] = useState(false)
+  const [messages, setMessages] = useState([])
+  const [input, setInput] = useState('')
+  const [campaignNameInput, setCampaignNameInput] = useState('')
+  const [conversationHistory, setConversationHistory] = useState([])
+  const [thinking, setThinking] = useState(false)
 
-  // Auto-preview if we came from an opportunity
+  // Campaign CTA state — populated by polling campaigns after detection
+  const [detectedCampaign, setDetectedCampaign] = useState(null) // { id, name }
+  const [sending, setSending] = useState(false)
+
+  const sessionKey = 'shoppulse_chat_' + (location.state?.opportunity?.id || 'new')
+
+  const WELCOME_MESSAGE = {
+    role: 'assistant',
+    content: "Hi! I'm your AI campaign assistant. Tell me who you want to reach and what you want to say — I'll handle the segmentation, personalization, and channel routing.\n\nTry: *\"Win back customers who haven't ordered in 30 days\"*",
+  }
+
+  const bottomRef = useRef(null)
+  const inputRef = useRef(null)
+  const hasFiredRef = useRef(false)
+
   useEffect(() => {
-    if (opportunity && Object.keys(criteria).length > 0) {
-      handlePreview()
+    bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
+  }, [messages, thinking])
+
+  // Welcome or auto-fire from opportunity — guarded by ref to survive StrictMode double-invoke
+  useEffect(() => {
+    if (hasFiredRef.current) return
+    hasFiredRef.current = true
+
+    // Restore from sessionStorage if available
+    const saved = sessionStorage.getItem(sessionKey)
+    if (saved) {
+      try {
+        const { messages: savedMessages, conversationHistory: savedHistory } = JSON.parse(saved)
+        setMessages(savedMessages)
+        setConversationHistory(savedHistory)
+        return
+      } catch {
+        sessionStorage.removeItem(sessionKey)
+      }
+    }
+
+    if (opportunity) {
+      const prompt = `${opportunity.title}. ${opportunity.subtitle}. Revenue at stake: ${formatRupees(opportunity.revenue_at_stake)} across ${opportunity.customer_count} customers. Help me build a campaign.`
+      sendMessage(prompt)
+    } else {
+      setMessages([WELCOME_MESSAGE])
     }
   }, [])
 
-  const handlePreview = async () => {
-    setPreviewing(true)
-    try {
-      const r = await previewSegment(criteria)
-      setPreview(r.data)
-    } catch (e) {
-      console.error(e)
+  // Persist chat to sessionStorage on every change
+  useEffect(() => {
+    if (messages.length > 0) {
+      sessionStorage.setItem(sessionKey, JSON.stringify({ messages, conversationHistory }))
     }
-    setPreviewing(false)
+  }, [messages, conversationHistory])
+
+  // After detecting a campaign name in the response text,
+  // fetch the latest campaigns and find the matching one to get its ID.
+  const lookupCampaignByName = async (name) => {
+    try {
+      const res = await getCampaigns()
+      const campaigns = res.data || []
+      // Find the most recent campaign whose name matches what the agent said
+      const match = campaigns
+        .filter(c => c.name === name)
+        .sort((a, b) => new Date(b.created_at) - new Date(a.created_at))[0]
+      if (match) {
+        setDetectedCampaign({ id: match.id, name: match.name })
+      }
+    } catch (e) {
+      console.error('Campaign lookup failed:', e)
+    }
   }
 
-  const handleCreate = async () => {
-    if (!name || !preview) return
-    setCreating(true)
-    try {
-      // Build simple template messages for Day 1
-      // Day 2: AI generates personalized messages per customer
-      const messages = (preview.sample_customers || []).slice(0, 5).map(c => ({
-        customer_id: c.id,
-        channel: c.channel_preference,
-        message_text: `Hi ${c.name.split(' ')[0]}! We have something special for you from Brew & Co. ☕ Visit us today and enjoy your next cup on us.`,
-        channel_confidence: 'low',
-        channel_reasoning: 'Default template — AI personalization enabled on Day 2',
-      }))
+  const isConfirmation = (text) => {
+    const t = text.toLowerCase().trim()
+    return ['yes', 'go ahead', 'create it', 'build it', 'confirm', 'do it', 'proceed'].some(k => t.includes(k))
+  }
 
-      const r = await createCampaign({
-        name,
-        opportunity_type: opportunity?.opportunity_type || 'custom',
-        segment_criteria: criteria,
-        estimated_revenue: opportunity?.revenue_at_stake || 0,
-        ai_reasoning: opportunity ? `Triggered from opportunity: "${opportunity.title}"` : null,
-        messages,
+  const sendMessage = async (text) => {
+    let userText = text || input.trim()
+    if (!userText || thinking) return
+    setInput('')
+
+    // Append campaign name to confirmations so the agent uses it
+    if (isConfirmation(userText) && campaignNameInput.trim()) {
+      userText = `${userText}. Use campaign name: ${campaignNameInput.trim()}`
+    }
+
+    setMessages(prev => [...prev, { role: 'user', content: userText }])
+    setThinking(true)
+
+    try {
+      const res = await agentChat({
+        message: userText,
+        conversation_history: conversationHistory,
       })
 
-      navigate(`/campaigns/${r.data.id}`)
+      const data = res.data
+      // Update full conversation history for next turn
+      setConversationHistory(data.conversation_history || [])
+
+      const responseText = data.response || ''
+      setMessages(prev => [...prev, { role: 'assistant', content: responseText }])
+
+      // Detect campaign creation from response text
+      const campaignName = extractCampaignName(responseText)
+      if (campaignName && !detectedCampaign) {
+        await lookupCampaignByName(campaignName)
+      }
+
+      // Auto-extract a quoted campaign name suggestion into the name field
+      if (!campaignName && !detectedCampaign) {
+        const suggested = responseText.match(/['"]([^'"]{5,60})['"]/)?.[1]
+        if (suggested && !campaignNameInput) {
+          setCampaignNameInput(suggested)
+        }
+      }
+    } catch (err) {
+      console.error('Agent error:', err)
+      setMessages(prev => [...prev, {
+        role: 'assistant',
+        content: "Sorry, I couldn't reach the AI backend. Make sure the backend is running and GROQ_API_KEY is set.",
+        isError: true,
+      }])
+    }
+
+    setThinking(false)
+    setTimeout(() => inputRef.current?.focus(), 100)
+  }
+
+  const handleKeyDown = (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault()
+      sendMessage()
+    }
+  }
+
+  const handleSendCampaign = async () => {
+    if (!detectedCampaign) return
+    setSending(true)
+    try {
+      await sendCampaign(detectedCampaign.id)
+      navigate(`/campaigns/${detectedCampaign.id}`)
     } catch (e) {
       console.error(e)
+      setSending(false)
     }
-    setCreating(false)
   }
 
   return (
-    <div className="flex-1 overflow-y-auto p-8 scrollbar-thin">
-      <div className="flex items-center gap-4 mb-6">
+    <div className="flex-1 flex flex-col overflow-hidden">
+      {/* Header */}
+      <div className="flex-shrink-0 px-8 py-5 border-b border-roast-700 flex items-center gap-4">
         <button onClick={() => navigate(-1)} className="btn-ghost p-2">
           <ArrowLeft size={16} />
         </button>
-        <div>
-          <h1 className="section-title mb-1">Campaign Builder</h1>
-          <p className="text-roast-400 text-sm">
-            {opportunity ? `Acting on: "${opportunity.title}"` : 'Create a new campaign'}
+        <div className="flex-1">
+          <div className="flex items-center gap-2">
+            <Sparkles size={16} className="text-gilt" />
+            <h1 className="section-title">AI Campaign Builder</h1>
+            <button
+              onClick={() => {
+                sessionStorage.removeItem(sessionKey)
+                setMessages([WELCOME_MESSAGE])
+                setConversationHistory([])
+                setDetectedCampaign(null)
+                setCampaignNameInput('')
+              }}
+              className="btn-ghost text-xs py-1 px-2 ml-2"
+            >
+              Clear chat
+            </button>
+          </div>
+          <p className="text-roast-400 text-xs mt-0.5">
+            Describe your intent — the agent segments, personalizes, and plans.
           </p>
         </div>
+
+        {/* Send Now CTA — only visible once agent has created a campaign */}
+        {detectedCampaign && (
+          <div className="flex items-center gap-3">
+            <div className="text-right">
+              <p className="text-xs text-roast-400">Campaign ready</p>
+              <p className="text-sm font-medium text-cream truncate max-w-48">{detectedCampaign.name}</p>
+            </div>
+            <button
+              onClick={handleSendCampaign}
+              disabled={sending}
+              className="btn-primary flex items-center gap-2 disabled:opacity-50"
+            >
+              <Zap size={14} />
+              {sending ? 'Sending…' : 'Send Now'}
+            </button>
+          </div>
+        )}
       </div>
 
+      {/* Opportunity banner */}
       {opportunity && (
-        <div className="card border-gilt/30 bg-gilt/5 mb-6">
-          <div className="flex items-center gap-2 mb-1">
-            <Sparkles size={14} className="text-gilt" />
-            <p className="text-xs font-medium text-gilt uppercase tracking-wider">AI Opportunity</p>
+        <div className="flex-shrink-0 mx-8 mt-4 card border-gilt/30 bg-gilt/5 flex items-center gap-3 p-4">
+          <Sparkles size={14} className="text-gilt flex-shrink-0" />
+          <div className="flex-1 min-w-0">
+            <p className="text-xs font-medium text-gilt uppercase tracking-wider">Acting on opportunity</p>
+            <p className="text-cream font-medium text-sm truncate">{opportunity.title}</p>
           </div>
-          <p className="text-cream font-medium">{opportunity.title}</p>
-          <p className="text-sm text-roast-300 mt-1">{opportunity.subtitle}</p>
-          <p className="text-gilt font-display font-bold mt-2">{formatRupees(opportunity.revenue_at_stake)} at stake · {opportunity.customer_count} customers</p>
+          <p className="text-gilt font-display font-bold text-sm flex-shrink-0">
+            {formatRupees(opportunity.revenue_at_stake)} at stake
+          </p>
         </div>
       )}
 
-      <div className="grid grid-cols-2 gap-6">
-        <div className="space-y-4">
-          <div>
-            <label className="stat-label block mb-1.5">Campaign Name</label>
-            <input
-              className="input w-full"
-              value={name}
-              onChange={e => setName(e.target.value)}
-              placeholder="e.g. Win-Back — High Value June"
-            />
-          </div>
+      {/* Chat messages */}
+      <div className="flex-1 overflow-y-auto px-8 py-6 space-y-4 scrollbar-thin">
+        {messages.map((msg, i) => (
+          <ChatMessage key={i} msg={msg} />
+        ))}
 
-          <div className="card">
-            <p className="text-xs font-medium text-roast-400 uppercase tracking-wider mb-3">Segment Filters</p>
-            <div className="space-y-3">
-              <div>
-                <label className="stat-label block mb-1">Lifecycle Stage</label>
-                <select
-                  className="input w-full"
-                  value={criteria.lifecycle_stage || ''}
-                  onChange={e => setCriteria(c => ({ ...c, lifecycle_stage: e.target.value || undefined }))}
+        {thinking && <ThinkingIndicator />}
+
+        {/* Suggested prompts — only before any user message */}
+        {messages.length === 1 && !opportunity && (
+          <div className="space-y-2 mt-2">
+            <p className="text-xs text-roast-500 uppercase tracking-wider font-medium">Try asking:</p>
+            <div className="grid grid-cols-2 gap-2">
+              {SUGGESTED_PROMPTS.map((p, i) => (
+                <button
+                  key={i}
+                  onClick={() => sendMessage(p)}
+                  disabled={thinking}
+                  className="text-left text-sm text-roast-300 bg-roast-800 hover:bg-roast-700 border border-roast-700 hover:border-roast-500 rounded-lg px-4 py-3 transition-all disabled:opacity-40"
                 >
-                  <option value="">All stages</option>
-                  <option value="loyal">Loyal</option>
-                  <option value="growing">Growing</option>
-                  <option value="new">New</option>
-                  <option value="at_risk">At Risk</option>
-                  <option value="churned">Churned</option>
-                </select>
-              </div>
-              <div>
-                <label className="stat-label block mb-1">Min. Spend (₹)</label>
-                <input
-                  type="number"
-                  className="input w-full"
-                  value={criteria.min_spend || ''}
-                  onChange={e => setCriteria(c => ({ ...c, min_spend: e.target.value ? +e.target.value : undefined }))}
-                  placeholder="e.g. 500"
-                />
-              </div>
-              <div>
-                <label className="stat-label block mb-1">Min. Orders</label>
-                <input
-                  type="number"
-                  className="input w-full"
-                  value={criteria.min_orders || ''}
-                  onChange={e => setCriteria(c => ({ ...c, min_orders: e.target.value ? +e.target.value : undefined }))}
-                  placeholder="e.g. 3"
-                />
-              </div>
+                  {p}
+                </button>
+              ))}
             </div>
-            <button onClick={handlePreview} disabled={previewing} className="btn-secondary w-full mt-4 flex items-center justify-center gap-2">
-              <Users size={14} />
-              {previewing ? 'Previewing...' : 'Preview Segment'}
+          </div>
+        )}
+
+        {/* Inline campaign-ready card */}
+        {detectedCampaign && (
+          <div className="card border-emerald-800 bg-emerald-950/20 flex items-center gap-4">
+            <CheckCircle size={20} className="text-emerald-400 flex-shrink-0" />
+            <div className="flex-1">
+              <p className="text-sm font-medium text-cream">
+                Campaign ready: <span className="text-emerald-300">{detectedCampaign.name}</span>
+              </p>
+              <p className="text-xs text-roast-400 mt-0.5">
+                Messages personalized per customer. Hit "Send Now" to fire it.
+              </p>
+            </div>
+            <button
+              onClick={handleSendCampaign}
+              disabled={sending}
+              className="btn-primary flex-shrink-0 flex items-center gap-2 disabled:opacity-50"
+            >
+              <Zap size={13} />
+              {sending ? 'Sending…' : 'Send Now'}
             </button>
           </div>
+        )}
+
+        <div ref={bottomRef} />
+      </div>
+
+      {/* Input */}
+      <div className="flex-shrink-0 px-8 pb-6 pt-3 border-t border-roast-700">
+        <div className="flex gap-2 mb-2">
+          <input
+            type="text"
+            value={campaignNameInput}
+            onChange={e => setCampaignNameInput(e.target.value)}
+            placeholder="Campaign name (optional)"
+            className="input text-sm flex-1"
+            disabled={thinking || !!detectedCampaign}
+          />
         </div>
-
-        <div className="space-y-4">
-          {preview && (
-            <div className="card">
-              <p className="text-xs font-medium text-roast-400 uppercase tracking-wider mb-3">Segment Preview</p>
-              <div className="grid grid-cols-2 gap-4 mb-4">
-                <div>
-                  <p className="stat-label">Customers</p>
-                  <p className="text-3xl font-display font-bold text-cream">{preview.total}</p>
-                </div>
-                <div>
-                  <p className="stat-label">Avg. Spend</p>
-                  <p className="text-3xl font-display font-bold text-gilt">{formatRupees(preview.avg_spend)}</p>
-                </div>
-              </div>
-
-              <div className="space-y-1.5 mb-4">
-                {Object.entries(preview.channel_breakdown || {}).map(([ch, count]) => (
-                  <div key={ch} className="flex items-center justify-between text-sm">
-                    <span className="text-roast-300">{ch === 'whatsapp' ? '💬 WhatsApp' : '📱 SMS'}</span>
-                    <span className="text-cream font-medium">{count}</span>
-                  </div>
-                ))}
-              </div>
-
-              <div className="p-3 bg-roast-900/60 rounded-lg mb-4">
-                <p className="text-xs text-roast-400 mb-1.5">Sample customers</p>
-                {(preview.sample_customers || []).slice(0, 3).map(c => (
-                  <p key={c.id} className="text-xs text-roast-300">{c.name} · {formatRupees(c.total_spend)} · {c.lifecycle_stage}</p>
-                ))}
-              </div>
-
-              <div className="p-3 bg-yellow-900/20 border border-yellow-800/50 rounded-lg mb-4">
-                <p className="text-xs text-yellow-400 font-medium">⚡ Day 2 Upgrade</p>
-                <p className="text-xs text-roast-300 mt-0.5">
-                  AI will generate personalized messages per customer + route each to their optimal channel & time.
-                </p>
-              </div>
-
-              <button
-                onClick={handleCreate}
-                disabled={creating || !name || preview.total === 0}
-                className="btn-primary w-full flex items-center justify-center gap-2 disabled:opacity-40"
-              >
-                <Send size={14} />
-                {creating ? 'Creating...' : `Create Campaign (${Math.min(5, preview.total)} messages)`}
-              </button>
-            </div>
-          )}
-
-          {!preview && (
-            <div className="card border-dashed text-center py-12">
-              <Users size={24} className="mx-auto text-roast-600 mb-2" />
-              <p className="text-roast-400 text-sm">Set filters and preview your segment</p>
-            </div>
-          )}
+        <div className="flex gap-3 items-end">
+          <textarea
+            ref={inputRef}
+            value={input}
+            onChange={e => setInput(e.target.value)}
+            onKeyDown={handleKeyDown}
+            placeholder="e.g. 'Reach at-risk customers who spent over ₹1000 and haven't returned in 45 days'"
+            rows={2}
+            className="input flex-1 resize-none leading-relaxed"
+            disabled={thinking}
+          />
+          <button
+            onClick={() => sendMessage()}
+            disabled={!input.trim() || thinking}
+            className="btn-primary flex-shrink-0 flex items-center gap-2 disabled:opacity-40 h-[52px] px-5"
+          >
+            {thinking ? <Loader size={15} className="animate-spin" /> : <Send size={15} />}
+            {thinking ? 'Thinking…' : 'Send'}
+          </button>
         </div>
+        <p className="text-xs text-roast-600 mt-2">Enter to send · Shift+Enter for new line</p>
+      </div>
+    </div>
+  )
+}
+
+function ChatMessage({ msg }) {
+  const isUser = msg.role === 'user'
+
+  if (isUser) {
+    return (
+      <div className="flex justify-end">
+        <div className="flex items-start gap-2.5 max-w-xl">
+          <div className="bg-gilt text-roast-900 rounded-2xl rounded-tr-sm px-4 py-3 text-sm font-medium">
+            {msg.content}
+          </div>
+          <div className="w-7 h-7 rounded-full bg-roast-600 flex items-center justify-center flex-shrink-0 mt-0.5">
+            <User size={13} className="text-roast-200" />
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div className="flex items-start gap-2.5 max-w-2xl">
+      <div className={`w-7 h-7 rounded-full flex items-center justify-center flex-shrink-0 mt-0.5 ${msg.isError ? 'bg-red-900' : 'bg-roast-700 border border-gilt/30'}`}>
+        <Bot size={13} className={msg.isError ? 'text-red-300' : 'text-gilt'} />
+      </div>
+      <div className={`rounded-2xl rounded-tl-sm px-4 py-3 text-sm leading-relaxed ${msg.isError ? 'bg-red-950/40 text-red-300 border border-red-900' : 'bg-roast-800 text-roast-100'}`}>
+        <FormattedMessage content={msg.content} />
+      </div>
+    </div>
+  )
+}
+
+function FormattedMessage({ content }) {
+  const lines = content.split('\n')
+  return (
+    <div className="space-y-1">
+      {lines.map((line, i) => {
+        if (!line.trim()) return <br key={i} />
+        const html = line
+          .replace(/\*\*(.+?)\*\*/g, '<strong class="text-cream font-semibold">$1</strong>')
+          .replace(/\*(.+?)\*/g, '<em class="text-espresso-300 not-italic font-medium">$1</em>')
+          .replace(/`(.+?)`/g, '<code class="bg-roast-900 text-gilt px-1 rounded text-xs font-mono">$1</code>')
+        return <p key={i} dangerouslySetInnerHTML={{ __html: html }} />
+      })}
+    </div>
+  )
+}
+
+function ThinkingIndicator() {
+  return (
+    <div className="flex items-start gap-2.5">
+      <div className="w-7 h-7 rounded-full bg-roast-700 border border-gilt/30 flex items-center justify-center flex-shrink-0">
+        <Bot size={13} className="text-gilt" />
+      </div>
+      <div className="bg-roast-800 rounded-2xl rounded-tl-sm px-4 py-3 flex items-center gap-2">
+        <div className="flex gap-1">
+          {[0, 150, 300].map(delay => (
+            <span key={delay} className="w-1.5 h-1.5 rounded-full bg-gilt animate-bounce" style={{ animationDelay: `${delay}ms` }} />
+          ))}
+        </div>
+        <span className="text-xs text-roast-400">Agent thinking…</span>
       </div>
     </div>
   )

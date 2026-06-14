@@ -24,6 +24,7 @@ export default function Campaigns() {
   }, [])
 
   const liveCampaigns = campaigns.filter(c => c.status === 'live')
+  const draftCampaigns = campaigns.filter(c => c.status === 'draft')
   const completedCampaigns = campaigns.filter(c => c.status === 'completed')
 
   return (
@@ -51,11 +52,25 @@ export default function Campaigns() {
         </div>
       )}
 
+      {draftCampaigns.length > 0 && (
+        <div className="mb-8">
+          <p className="text-xs text-roast-400 uppercase tracking-wider font-medium mb-3">Drafts</p>
+          <div className="space-y-3">
+            {draftCampaigns.map(c => <CampaignRow key={c.id} campaign={c} onClick={() => navigate(`/campaigns/${c.id}`)} />)}
+          </div>
+        </div>
+      )}
+
       <div>
         <p className="text-xs text-roast-400 uppercase tracking-wider font-medium mb-3">Campaign History</p>
         {loading ? (
           <div className="space-y-3">
             {Array(5).fill(0).map((_, i) => <div key={i} className="card h-20 animate-pulse bg-roast-700" />)}
+          </div>
+        ) : completedCampaigns.length === 0 ? (
+          <div className="card text-center py-12">
+            <p className="text-roast-400 text-sm">No completed campaigns yet.</p>
+            <p className="text-roast-500 text-xs mt-1">Sent campaigns will appear here once they finish.</p>
           </div>
         ) : (
           <div className="space-y-3">
