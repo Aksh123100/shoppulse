@@ -1,0 +1,37 @@
+services:
+  - type: web
+    name: shoppulse-backend
+    rootDir: backend
+    runtime: python
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    envVars:
+      - key: DATABASE_URL
+        sync: false        # paste your Neon connection string in Render dashboard
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GROQ_WATCHING_KEY
+        sync: false
+      - key: CHANNEL_STUB_URL
+        value: https://shoppulse-channel-stub.onrender.com
+      - key: CRM_CALLBACK_URL
+        value: https://shoppulse-backend.onrender.com
+
+  - type: web
+    name: shoppulse-channel-stub
+    rootDir: channel-stub
+    runtime: python
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    envVars:
+      - key: CRM_CALLBACK_URL
+        value: https://shoppulse-backend.onrender.com
+
+  - type: static
+    name: shoppulse-frontend
+    rootDir: frontend
+    buildCommand: npm install && npm run build
+    staticPublishPath: dist
+    envVars:
+      - key: VITE_API_URL
+        value: https://shoppulse-backend.onrender.com
