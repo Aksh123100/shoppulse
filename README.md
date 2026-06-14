@@ -2,6 +2,14 @@
 
 > AI-native Mini CRM for consumer brands. ShopPulse continuously scans your customer base, surfaces revenue opportunities ranked by urgency and rupee value, and helps you act on them — all powered by a ReAct AI agent loop.
 
+## Live Demo
+
+| Service | URL |
+|---------|-----|
+| Frontend | https://shoppulse-rho.vercel.app |
+| Backend API | https://shoppulse-ujyu.onrender.com |
+| Channel Stub | https://shoppulse-1.onrender.com |
+
 ## What it does
 
 - **Opportunity Feed** — WatchingAgent scans 500 customers every 60s, builds ranked revenue opportunity cards (at-risk, churned, loyal-primed) from pure SQL. No AI tokens spent on scanning.
@@ -99,10 +107,52 @@ The agent uses a **ReAct loop** (Reason + Act) with 8 tools:
 
 **Token safety:** Tool results truncated to 1500 chars. Conversation history trimmed to last 6 messages. All optional tool parameters typed as `["type", "null"]` to prevent Groq schema validation 400s. Agent runs in `run_in_executor` so it never blocks the FastAPI event loop.
 
-**Quota isolation:** Two separate Groq API keys — 
-GROQ_API_KEY for agent chat, GROQ_WATCHING_KEY for 
-WatchingAgent jobs — so background scans never compete 
+**Quota isolation:** Two separate Groq API keys —
+GROQ_API_KEY for agent chat, GROQ_WATCHING_KEY for
+WatchingAgent jobs — so background scans never compete
 with live conversations for the 8000 TPM limit.
+
+## API token optimization
+
+Groq's free tier has strict rate limits (8000 TPM, 30 RPM). Every design decision around AI usage was made to stay well within these limits without degrading the product experience.
+
+### Pure SQL for opportunity scanning
+
+The biggest token spend would have been the WatchingAgent scanning 500 customers every 60s using an LLM to identify opportunities. Instead, opportunity detection is done entirely in SQL:
+
+- At-risk customers → `WHERE lifecycle_stage = 'at_risk'`
+- Churned customers → `WHERE lifecycle_stage = 'churned'`
+- Loyal primed for upsell → `WHERE lifecycle_stage = 'loyal' AND order_count >= 6`
+
+Zero tokens spent per scan cycle. The opportunities page serves from an in-memory cache populated by these SQL queries, rebuilt every 60s.
+
+### Two-key quota isolation
+
+Background jobs (reply classifier, memory updater) use `GROQ_WATCHING_KEY`. Live agent conversations use `GROQ_API_KEY`. This prevents a burst of background classification from eating into the quota available for real-time user interactions.
+
+### Conversation history trimming
+
+Each agent chat call trims the conversation to the last 6 messages before sending to Groq. Older context is dropped — the structured system prompt and tool results carry enough state for the agent to stay coherent. This keeps input tokens per call bounded regardless of how long a conversation runs.
+
+### Tool result truncation
+
+Every tool result is truncated to 1500 characters before being appended to the ReAct loop context. A `get_customers` call returning 200 customers would otherwise balloon the prompt; truncation ensures the model gets the signal without the noise.
+
+### Nullable tool parameters (schema correctness)
+
+All optional tool parameters are typed as `["type", "null"]` in the JSON schema. Without this, Groq's schema validator rejects tool calls with HTTP 400 when the model passes `null` for an optional field — forcing a retry and doubling token spend. Correct schemas mean every tool call succeeds on the first attempt.
+
+### Two-turn agent flow
+
+The system prompt uses turn detection to enforce a strict two-turn flow:
+- **Turn 1 (fresh request):** max 3 tool calls — `get_campaign_history`, one data fetch, then respond with a proposal. No campaign created yet.
+- **Turn 2 (confirmation):** call `create_campaign` immediately, no re-analysis.
+
+This caps every campaign creation at ~6 tool calls total across both turns, keeping RPM usage predictable.
+
+### Lifecycle updates via callbacks (zero tokens)
+
+Customer lifecycle stage (new → growing → loyal → at_risk → churned) and health scores update automatically when purchase callbacks arrive — pure Python logic based on `order_count` and `total_spend` thresholds. No LLM needed to decide lifecycle transitions.
 
 ## Scale tradeoffs
 
