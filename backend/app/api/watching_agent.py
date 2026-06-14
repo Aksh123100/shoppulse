@@ -454,11 +454,12 @@ Return ONLY valid JSON, no markdown."""
 # ─────────────────────────────────────────────
 
 def start_watching_agent():
-    scheduler.add_job(campaign_monitor,    "interval", seconds=60, id="campaign_monitor")
-    scheduler.add_job(opportunity_scanner, "interval", seconds=60, id="opportunity_scanner",
+    grace = 10  # seconds late before APScheduler logs a warning
+    scheduler.add_job(campaign_monitor,    "interval", seconds=60, id="campaign_monitor",    misfire_grace_time=grace)
+    scheduler.add_job(opportunity_scanner, "interval", seconds=60, id="opportunity_scanner", misfire_grace_time=grace,
                       next_run_time=datetime.utcnow())  # run immediately on startup
-    scheduler.add_job(reply_classifier,    "interval", seconds=60, id="reply_classifier")
-    scheduler.add_job(memory_updater,      "interval", seconds=60, id="memory_updater")
+    scheduler.add_job(reply_classifier,    "interval", seconds=60, id="reply_classifier",    misfire_grace_time=grace)
+    scheduler.add_job(memory_updater,      "interval", seconds=60, id="memory_updater",      misfire_grace_time=grace)
     scheduler.start()
     print("[WatchingAgent] Started — 4 jobs at 60s, AI only when needed")
 
