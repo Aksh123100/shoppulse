@@ -1,41 +1,67 @@
 # ShopPulse
 
-> AI-native CRM engine for consumer brands. ShopPulse continuously scans your customer base, surfaces revenue opportunities ranked by urgency and rupee value, and helps you act on them intelligently.
+> AI-native Mini CRM for consumer brands. ShopPulse continuously scans your customer base, surfaces revenue opportunities ranked by urgency and rupee value, and helps you act on them — all powered by a ReAct AI agent loop.
+
+## What it does
+
+- **Opportunity Feed** — WatchingAgent scans 500 customers every 60s, builds ranked revenue opportunity cards (at-risk, churned, loyal-primed) from pure SQL. No AI tokens spent on scanning.
+- **AI Campaign Builder** — Two-turn conversational agent: turn 1 analyzes the segment and proposes a campaign with past learnings; turn 2 ("go ahead") calls `create_campaign` immediately. Powered by Groq (llama/gpt-oss via OpenAI-compatible SDK).
+- **Live Campaign Tracking** — 3s polling shows delivery, open, click, purchase rates as the channel stub fires async callbacks.
+- **Flagged Replies** — Unsubscribes and sensitive replies are auto-classified and surfaced to the marketer with an inline response composer.
+- **Customer Lifecycle** — Health scores and lifecycle stages (new → growing → loyal → at_risk → churned) update automatically on every purchase callback.
 
 ## Structure
 
 ```
 shoppulse/
-├── backend/          FastAPI + PostgreSQL + AI agents
-├── channel-stub/     Simulated WhatsApp/SMS delivery with async callbacks
+├── backend/          FastAPI + SQLAlchemy + PostgreSQL + AI agents
+│   ├── app/api/
+│   │   ├── agent.py          ReAct agent loop (Groq, 8 tools, run_in_executor)
+│   │   ├── watching_agent.py APScheduler — 4 background jobs at 60s intervals
+│   │   ├── opportunities.py  Serves from WatchingAgent cache, SQL fallback
+│   │   ├── campaigns.py      CRUD + /send dispatch via BackgroundTasks
+│   │   └── callbacks.py      Delivery + reply callbacks, lifecycle updates
+│   └── app/core/
+│       └── seed.py           500 customers, ~1800 orders, 12 campaigns
+├── channel-stub/     Simulated WhatsApp/SMS — 82% delivery, 45% open, 35% purchase, 15% reply
 └── frontend/         React + Vite + TailwindCSS
+    └── src/pages/
+        ├── OpportunityFeed.jsx
+        ├── CampaignBuilder.jsx   Chat UI with sessionStorage persistence
+        ├── CampaignDetail.jsx    Live polling stats
+        ├── Campaigns.jsx         Draft / Live / Completed sections
+        ├── Customers.jsx
+        └── Replies.jsx
 ```
 
 ## Running locally
 
 ### 1. Backend
+
 ```bash
 cd backend
 python -m venv venv && source venv/bin/activate
 pip install -r requirements.txt
-cp .env.example .env        # fill in your DB password
+cp .env.example .env        # add GROQ_API_KEY and DB connection
 createdb shoppulse
-python -m app.core.seed     # seeds 500 customers, 1847 orders, 12 campaigns
+python -m app.core.seed     # seeds 500 customers, ~1800 orders, 12 campaigns
 uvicorn app.main:app --reload --port 8000
 ```
 
 ### 2. Channel Stub
+
 ```bash
 cd channel-stub
 source ../backend/venv/bin/activate
-uvicorn app.main:app --reload --port 8001
+uvicorn app.main:app --port 8001
 ```
 
 ### 3. Frontend
+
 ```bash
 cd frontend
 npm install
-cp .env.example .env        # set VITE_API_URL
+cp .env.example .env        # set VITE_API_URL=http://localhost:8000
 npm run dev                 # opens localhost:5173
 ```
 
@@ -48,27 +74,51 @@ npm run dev                 # opens localhost:5173
         v
 [FastAPI Backend :8000] ──POST /send──► [Channel Stub :8001]
         ^                                       |
-        │                               async callbacks
-        └───────POST /callbacks/delivery────────┘
-        
-[PostgreSQL] ← SQLAlchemy
+        │                         async callbacks (delivery/reply)
+        └────────POST /callbacks/───────────────┘
+
+[PostgreSQL] ← SQLAlchemy ORM
+[APScheduler] ← WatchingAgent (4 jobs, 60s interval, in-process)
+[Groq API] ← OpenAI-compatible SDK (agent chat only)
 ```
+
+## AI agent design
+
+The agent uses a **ReAct loop** (Reason + Act) with 8 tools:
+
+| Tool | Purpose |
+|------|---------|
+| `get_customers` | Fetch and filter customers by lifecycle, spend, inactivity |
+| `calculate_revenue_at_risk` | Rupee value at stake for a segment |
+| `get_campaign_history` | Past campaigns + learnings — always called first |
+| `create_segment` | Build segment and return customer IDs |
+| `create_campaign` | Create campaign + personalized messages in DB |
+| `get_campaign_stats` | Live delivery/open/click/purchase rates |
+| `get_customer_profile` | Single customer deep-dive |
+| `get_channel_profile` | Best channel + time for a customer |
+
+**Token safety:** Tool results truncated to 1500 chars. Conversation history trimmed to last 6 messages. All optional tool parameters typed as `["type", "null"]` to prevent Groq schema validation 400s. Agent runs in `run_in_executor` so it never blocks the FastAPI event loop.
+
+**Quota isolation:** Two separate Groq API keys — 
+GROQ_API_KEY for agent chat, GROQ_WATCHING_KEY for 
+WatchingAgent jobs — so background scans never compete 
+with live conversations for the 8000 TPM limit.
 
 ## Scale tradeoffs
 
 **Built for this scope:**
-- FastAPI BackgroundTasks for message dispatch — simple, zero infra overhead, fine for hundreds of customers
-- 3s polling for live campaign stats instead of WebSockets — simpler to implement, acceptable latency at this scale
+- FastAPI `BackgroundTasks` for message dispatch — zero infra overhead, fine for hundreds of customers
+- 3s polling for live campaign stats instead of WebSockets — acceptable latency at demo scale
+- In-process APScheduler — no separate worker process needed
+- In-memory opportunity cache — shared dict, instant reads, rebuilt every 60s from SQL
 - No auth — intentionally skipped, not in CRM demo scope
-- WhatsApp + SMS only, no Email/RCS
-- Single backend instance, no load balancing
 
 **Would change at scale:**
-- Replace BackgroundTasks with Redis + Celery queue. If the server restarts mid-send, messages currently in flight are lost. A durable queue makes dispatch retryable and survivable.
-- Dedicated callback worker consuming from queue instead of direct DB writes per callback — at high volume (thousands of callbacks/sec from a real provider), direct writes become a bottleneck fast.
-- WebSockets instead of polling — eliminates unnecessary requests, true real-time.
-- PgBouncer for DB connection pooling, read replicas to separate analytics queries from write traffic.
-- Streaming AI agent responses instead of synchronous — better UX, user sees agent reasoning as it happens.
+- Replace `BackgroundTasks` with Redis + Celery. Messages in flight are lost on restart; a durable queue makes dispatch retryable.
+- Dedicated callback worker instead of direct DB writes per callback — at thousands of callbacks/sec, direct writes become a bottleneck.
+- WebSockets instead of polling — true real-time, no wasted requests.
+- PgBouncer + read replicas — separate analytics queries from write traffic.
+- Stream AI agent responses via SSE — user sees tokens as they arrive instead of waiting for the full response.
 - Multi-region deployment, CDN for frontend assets.
 
 **Conscious cuts:**
@@ -77,3 +127,35 @@ npm run dev                 # opens localhost:5173
 - No Email or RCS channels
 - No mobile app
 - No real messaging provider integration (Twilio, Meta)
+- No WebSocket / SSE streaming
+
+## Production roadmap (beyond assignment scope)
+
+**Agent improvements**
+- Stream agent responses via SSE — user sees tokens as they arrive instead of waiting 10s for the full ReAct loop to complete
+- Agent memory across sessions — currently each conversation starts fresh; a vector store (pgvector) would let the agent remember past marketer preferences
+- Fine-tune on campaign performance data — after 100+ campaigns, the model could learn Brew & Co.'s specific customer patterns instead of relying on generic priors
+- Multi-agent orchestration — separate agents for segmentation, copywriting, and channel routing, coordinated by a planner agent
+
+**Infrastructure**
+- Redis + Celery for message dispatch — BackgroundTasks loses jobs on restart; a durable queue makes dispatch retryable with exponential backoff
+- Dedicated callback worker — at thousands of callbacks/sec, direct DB writes per callback become a bottleneck; a queue + batch writer handles volume
+- WebSockets for live stats — replace 5s polling with true push updates
+- PgBouncer + read replicas — separate analytics queries from write traffic
+- Multi-tenant architecture — currently single-brand; production needs brand isolation at the DB schema level
+
+**Product features**
+- A/B message testing — split segment into two arms, compare open rates, auto-pick winner after 2 hours
+- Send-time optimization — per-customer ML model predicting best send window from historical open timestamps
+- Suppression lists — customers who unsubscribed should never receive messages regardless of segment criteria
+- Email and RCS channels — stub supports it architecturally, needs channel adapters and template rendering
+- Campaign scheduling — send at a future time instead of immediately
+- Real provider integration — Twilio for SMS, Meta Cloud API for WhatsApp, with webhook signature verification
+- Role-based access — marketer vs admin vs read-only analyst permissions
+- Audit log — every campaign action logged with who did what and when
+
+**Observability**
+- Structured logging with correlation IDs across backend + channel stub
+- Prometheus metrics — agent latency, tool call frequency, callback processing time
+- Alerting on callback failure rate spikes — if delivery rate drops below 60%, notify the team
+- LLM observability (LangSmith or Langfuse) — trace every ReAct loop, see which tools were called, catch prompt regressions
