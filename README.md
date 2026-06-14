@@ -44,34 +44,169 @@ shoppulse/
 
 ## Running locally
 
-### 1. Backend
+### Prerequisites
+
+| Requirement | Version | Download |
+|-------------|---------|----------|
+| Python | 3.11 or 3.12 | https://python.org/downloads |
+| Node.js | 18+ | https://nodejs.org |
+| PostgreSQL | 14+ | https://postgresql.org/download |
+| Git | any | https://git-scm.com |
+
+Get a free Groq API key at https://console.groq.com.
+
+---
+
+### 1. Clone the repo
 
 ```bash
-cd backend
-python -m venv venv && source venv/bin/activate
-pip install -r requirements.txt
-cp .env.example .env        # add GROQ_API_KEY and DB connection
+git clone https://github.com/Aksh123100/shoppulse.git
+cd shoppulse
+```
+
+---
+
+### 2. Database setup
+
+**Mac**
+```bash
+brew install postgresql@14
+brew services start postgresql@14
 createdb shoppulse
-python -m app.core.seed     # seeds 500 customers, ~1800 orders, 12 campaigns
+```
+
+**Linux (Ubuntu/Debian)**
+```bash
+sudo apt install postgresql postgresql-contrib
+sudo systemctl start postgresql
+sudo -u postgres createdb shoppulse
+```
+
+**Windows**
+Download and install PostgreSQL from https://postgresql.org/download/windows, then open pgAdmin or psql and run:
+```sql
+CREATE DATABASE shoppulse;
+```
+
+---
+
+### 3. Backend
+
+**Mac / Linux**
+```bash
+cd backend
+python3 -m venv venv
+source venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env
+```
+
+**Windows (Command Prompt)**
+```cmd
+cd backend
+python -m venv venv
+venv\Scripts\activate
+pip install -r requirements.txt
+copy .env.example .env
+```
+
+**Windows (PowerShell)**
+```powershell
+cd backend
+python -m venv venv
+venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+Copy-Item .env.example .env
+```
+
+Now edit `backend/.env` and fill in your values:
+
+```env
+DATABASE_URL=postgresql://postgres:YOUR_PASSWORD@localhost:5432/shoppulse
+CHANNEL_STUB_URL=http://localhost:8001
+CRM_CALLBACK_URL=http://localhost:8000
+GROQ_API_KEY=your_groq_api_key_here
+GROQ_WATCHING_KEY=your_groq_api_key_here   # can be the same key
+```
+
+Seed the database and start the server:
+
+**Mac / Linux**
+```bash
+python -m app.core.seed
 uvicorn app.main:app --reload --port 8000
 ```
 
-### 2. Channel Stub
+**Windows**
+```cmd
+python -m app.core.seed
+uvicorn app.main:app --reload --port 8000
+```
 
+Backend is now running at http://localhost:8000. Swagger docs at http://localhost:8000/docs.
+
+---
+
+### 4. Channel Stub
+
+Open a new terminal window.
+
+**Mac / Linux**
 ```bash
 cd channel-stub
 source ../backend/venv/bin/activate
 uvicorn app.main:app --port 8001
 ```
 
-### 3. Frontend
+**Windows (Command Prompt)**
+```cmd
+cd channel-stub
+..\backend\venv\Scripts\activate
+uvicorn app.main:app --port 8001
+```
+
+**Windows (PowerShell)**
+```powershell
+cd channel-stub
+..\backend\venv\Scripts\Activate.ps1
+uvicorn app.main:app --port 8001
+```
+
+Channel stub is now running at http://localhost:8001. It simulates WhatsApp/SMS with 82% delivery, 45% open, 35% purchase, 15% reply rates.
+
+---
+
+### 5. Frontend
+
+Open another new terminal window.
 
 ```bash
 cd frontend
 npm install
-cp .env.example .env        # set VITE_API_URL=http://localhost:8000
-npm run dev                 # opens localhost:5173
+cp .env.example .env        # Windows: copy .env.example .env
 ```
+
+Edit `frontend/.env`:
+
+```env
+VITE_API_URL=http://localhost:8000
+```
+
+```bash
+npm run dev
+```
+
+Frontend opens at http://localhost:5173.
+
+---
+
+### Verify everything is running
+
+| Service | URL | Expected |
+|---------|-----|----------|
+| Frontend | http://localhost:5173 | Opportunity feed loads |
+| Backend | http://localhost:8000/health | `{"status":"healthy"}` |
+| Channel Stub | http://localhost:8001 | `{"service":"channel-stub"}` |
 
 ## Architecture
 
