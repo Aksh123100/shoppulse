@@ -11,6 +11,14 @@
   * {
     @apply border-roast-700;
   }
+
+  .font-display {
+    font-variant-numeric: lining-nums;
+  }
+
+  :focus-visible {
+    @apply outline outline-2 outline-offset-2 outline-gilt;
+  }
 }
 
 @layer components {
@@ -58,7 +66,7 @@
   }
 
   .stat-label {
-    @apply text-xs font-medium text-roast-300 uppercase tracking-wider;
+    @apply text-xs font-medium text-latte;
   }
 
   .stat-value {
@@ -66,17 +74,12 @@
   }
 
   .nav-item {
-    @apply flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium
-           text-roast-300 hover:text-cream hover:bg-roast-700 transition-all duration-150;
-  }
-
-  .nav-item-active {
-    @apply flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium
-           text-cream bg-roast-700 border-l-2 border-gilt;
+    @apply relative flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium
+           text-latte hover:text-cream transition-colors duration-150;
   }
 
   .input {
-    @apply bg-roast-900 border border-roast-600 text-cream placeholder-roast-400
+    @apply bg-roast-900 border border-roast-600 text-cream placeholder-mocha
            rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-gilt
            focus:ring-1 focus:ring-gilt transition-colors;
   }
@@ -109,4 +112,34 @@
 
 .live-dot {
   animation: pulse-dot 1.5s ease-in-out infinite;
+}
+
+/* Steam above the cup on the Opportunities page */
+@keyframes steam {
+  0% { opacity: 0; transform: translateY(14px) scaleX(0.9); }
+  35% { opacity: 0.5; }
+  100% { opacity: 0; transform: translateY(-26px) scaleX(1.25); }
+}
+
+.steam {
+  transform-box: fill-box;
+  transform-origin: center bottom;
+  animation: steam 6s cubic-bezier(0.37, 0, 0.63, 1) infinite both;
+}
+
+@keyframes warm-glow {
+  0%, 100% { opacity: 0.55; transform: translate(0, 0) scale(1); }
+  50% { opacity: 0.9; transform: translate(-3%, -4%) scale(1.08); }
+}
+
+.warm-glow {
+  background: radial-gradient(closest-side, rgba(212, 154, 66, 0.22), transparent);
+  animation: warm-glow 14s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .live-dot, .steam, .warm-glow, .animate-pulse, .animate-bounce {
+    animation: none;
+  }
+  .steam { opacity: 0.25; }
 }

@@ -1,11 +1,15 @@
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { getCampaign, getCampaignLive, sendCampaign } from '../lib/api'
-import { formatRupees, formatPercent } from '../lib/utils'
+import { formatRupees, formatPercent, parseApiDate } from '../lib/utils'
+import { useToast } from '../components/Toast'
+import ErrorState from '../components/ErrorState'
 import {
   ArrowLeft, TrendingUp, CheckCircle, XCircle, Eye,
-  MousePointer, ShoppingBag, Zap, Clock
+  MousePointer, ShoppingBag, Zap, Clock, Check, X, Lightbulb
 } from 'lucide-react'
+
+const SETTLE_MS = 5 * 60 * 1000
 
 export default function CampaignDetail() {
   const { id } = useParams()
@@ -14,41 +18,50 @@ export default function CampaignDetail() {
   const [live, setLive] = useState(null)
   const [loading, setLoading] = useState(true)
   const [sending, setSending] = useState(false)
-  const intervalRef = useRef(null)
+  const [error, setError] = useState(null)
+  const toast = useToast()
+  const status = campaign?.status
+  const sentAt = campaign?.sent_at
 
-  const liveRef = useRef(null)
+  const load = useCallback(async () => {
+    const [campaignRes, liveRes] = await Promise.all([getCampaign(id), getCampaignLive(id)])
+    setCampaign(campaignRes.data)
+    setLive(liveRes.data)
+  }, [id])
 
-  const loadCampaign = () => getCampaign(id).then(r => setCampaign(r.data))
-  const loadLive = () => getCampaignLive(id).then(r => {
-    liveRef.current = r.data
-    setLive(r.data)
-    return r.data
-  })
+  const loadFirst = useCallback(() => {
+    setLoading(true)
+    setError(null)
+    load()
+      .catch(e => setError(e.response?.status === 404
+        ? { message: 'This campaign does not exist. It may have been deleted.' }
+        : { message: 'Could not load this campaign. Check that the backend is running.', canRetry: true }))
+      .finally(() => setLoading(false))
+  }, [load])
+
+  useEffect(() => { loadFirst() }, [loadFirst])
 
   useEffect(() => {
-    Promise.all([loadCampaign(), loadLive()]).finally(() => setLoading(false))
-
-    // Poll live stats every 5 seconds — check liveRef (not stale closure)
-    intervalRef.current = setInterval(() => {
-      loadLive().then(data => {
-        if (data.pending === 0 && data.sent > 0) {
-          clearInterval(intervalRef.current)
-          loadCampaign() // refresh campaign status once done
-        }
-      })
+    // The backend marks a campaign completed once every message is out, but opens,
+    // clicks and purchases keep arriving after that. Keep polling for a while.
+    const isSettling = () => sentAt && Date.now() - parseApiDate(sentAt).getTime() < SETTLE_MS
+    if (status !== 'live' && !isSettling()) return
+    const timer = setInterval(() => {
+      if (status !== 'live' && !isSettling()) clearInterval(timer)
+      else load().catch(console.error)
     }, 5000)
-
-    return () => clearInterval(intervalRef.current)
-  }, [id])
+    return () => clearInterval(timer)
+  }, [status, sentAt, load])
 
   const handleSend = async () => {
     setSending(true)
     try {
       await sendCampaign(id)
-      await loadCampaign()
-      await loadLive()
+      toast('Campaign is sending')
+      await load()
     } catch (e) {
       console.error(e)
+      toast(e.response?.data?.detail || 'The campaign was not sent. Check your connection and try again.', 'error')
     }
     setSending(false)
   }
@@ -65,17 +78,25 @@ export default function CampaignDetail() {
     )
   }
 
-  if (!campaign) return <div className="flex-1 p-8 text-roast-400">Campaign not found.</div>
+  if (error) {
+    return (
+      <div className="flex-1 p-4 sm:p-8">
+        <ErrorState message={error.message} onRetry={error.canRetry ? loadFirst : undefined} />
+        <button onClick={() => navigate('/campaigns')} className="btn-ghost mt-4">Back to campaigns</button>
+      </div>
+    )
+  }
 
   const isLive = campaign.status === 'live'
   const isCompleted = campaign.status === 'completed'
   const isDraft = campaign.status === 'draft'
+  const isScheduled = campaign.status === 'scheduled'
 
   return (
-    <div className="flex-1 overflow-y-auto p-8 scrollbar-thin">
+    <div className="flex-1 overflow-y-auto p-4 sm:p-8 scrollbar-thin">
       {/* Header */}
-      <div className="flex items-center gap-4 mb-6">
-        <button onClick={() => navigate('/campaigns')} className="btn-ghost p-2">
+      <div className="flex flex-wrap items-center gap-4 mb-6">
+        <button onClick={() => navigate('/campaigns')} aria-label="Back to campaigns" className="btn-ghost p-2">
           <ArrowLeft size={16} />
         </button>
         <div className="flex-1">
@@ -87,16 +108,17 @@ export default function CampaignDetail() {
                 Live
               </span>
             )}
-            {isCompleted && <span className="badge bg-roast-700 text-roast-400">Completed</span>}
+            {isCompleted && <span className="badge bg-roast-700 text-latte">Completed</span>}
             {isDraft && <span className="badge bg-blue-900/50 text-blue-300 border-blue-800">Draft</span>}
+            {isScheduled && <span className="badge bg-blue-900/50 text-blue-300 border-blue-800">Scheduled</span>}
           </div>
-          <p className="text-xs text-roast-400 mt-0.5">
+          <p className="text-xs text-latte mt-0.5">
             {campaign.total_customers} customers · {campaign.opportunity_type} · Est. {formatRupees(campaign.estimated_revenue || 0)}
           </p>
         </div>
 
         {/* Send button for draft campaigns */}
-        {isDraft && (
+        {(isDraft || isScheduled) && (
           <button
             onClick={handleSend}
             disabled={sending}
@@ -110,12 +132,12 @@ export default function CampaignDetail() {
 
       {/* Live stats */}
       {live && (
-        <div className="grid grid-cols-7 gap-3 mb-6">
+        <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-7 gap-3 mb-6">
           <StatCard
             icon={<Clock size={14} />}
             label="Pending"
             value={live.pending}
-            color="text-roast-400"
+            color="text-latte"
           />
           <StatCard
             icon={<TrendingUp size={14} />}
@@ -162,7 +184,7 @@ export default function CampaignDetail() {
 
       {/* Live polling indicator */}
       {isLive && (
-        <div className="flex items-center gap-2 mb-6 text-xs text-roast-500">
+        <div className="flex items-center gap-2 mb-6 text-xs text-mocha">
           <Clock size={11} />
           <span>Stats refresh every 5 seconds</span>
           <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 live-dot" />
@@ -172,7 +194,7 @@ export default function CampaignDetail() {
       {/* AI Reasoning */}
       {campaign.ai_reasoning && (
         <div className="card mb-6">
-          <p className="text-xs text-roast-400 uppercase tracking-wider font-medium mb-2">AI Reasoning</p>
+          <p className="text-xs text-latte font-medium mb-2">AI Reasoning</p>
           <p className="text-sm text-roast-200 leading-relaxed">{campaign.ai_reasoning}</p>
         </div>
       )}
@@ -180,11 +202,11 @@ export default function CampaignDetail() {
       {/* Segment criteria */}
       {campaign.segment_criteria && Object.keys(campaign.segment_criteria).length > 0 && (
         <div className="card mb-6">
-          <p className="text-xs text-roast-400 uppercase tracking-wider font-medium mb-3">Segment Criteria</p>
+          <p className="text-xs text-latte font-medium mb-3">Segment Criteria</p>
           <div className="flex flex-wrap gap-2">
             {Object.entries(campaign.segment_criteria).map(([k, v]) => (
-              <span key={k} className="px-3 py-1 bg-roast-900 border border-roast-600 rounded-full text-xs text-roast-300">
-                <span className="text-roast-500">{k.replace(/_/g, ' ')}: </span>
+              <span key={k} className="px-3 py-1 bg-roast-900 border border-roast-600 rounded-full text-xs text-latte">
+                <span className="text-mocha">{k.replace(/_/g, ' ')}: </span>
                 <span className="text-cream">{String(v)}</span>
               </span>
             ))}
@@ -195,8 +217,8 @@ export default function CampaignDetail() {
       {/* Campaign Autopsy (completed) */}
       {isCompleted && campaign.memory && (
         <div className="card">
-          <p className="text-xs text-roast-400 uppercase tracking-wider font-medium mb-4">Campaign Autopsy</p>
-          <div className="grid grid-cols-4 gap-4 mb-6">
+          <p className="text-xs text-latte font-medium mb-4">Campaign Autopsy</p>
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
             <div>
               <p className="stat-label">Open Rate</p>
               <p className="text-2xl font-display font-bold text-cream">
@@ -225,9 +247,9 @@ export default function CampaignDetail() {
 
           {campaign.memory.learnings && (
             <div className="space-y-3">
-              <LearningRow emoji="✅" label="What worked" text={campaign.memory.learnings.what_worked} />
-              <LearningRow emoji="❌" label="What didn't" text={campaign.memory.learnings.what_didnt} />
-              <LearningRow emoji="💡" label="Next time" text={campaign.memory.learnings.next_time} />
+              <LearningRow icon={Check} label="What worked" text={campaign.memory.learnings.what_worked} />
+              <LearningRow icon={X} label="What didn't" text={campaign.memory.learnings.what_didnt} />
+              <LearningRow icon={Lightbulb} label="Next time" text={campaign.memory.learnings.next_time} />
             </div>
           )}
         </div>
@@ -244,17 +266,17 @@ function StatCard({ icon, label, value, color, sub }) {
         <p className="stat-label" style={{ color: 'inherit', opacity: 0.8 }}>{label}</p>
       </div>
       <p className={`text-2xl font-display font-bold ${color}`}>{value ?? '—'}</p>
-      {sub && <p className="text-xs text-roast-400 mt-0.5">{sub}</p>}
+      {sub && <p className="text-xs text-latte mt-0.5">{sub}</p>}
     </div>
   )
 }
 
-function LearningRow({ emoji, label, text }) {
+function LearningRow({ icon: Icon, label, text }) {
   return (
     <div className="flex gap-3 p-3 bg-roast-900/60 rounded-lg">
-      <span className="text-sm flex-shrink-0">{emoji}</span>
+      <Icon size={15} className="text-gilt mt-0.5 flex-shrink-0" />
       <div>
-        <p className="text-xs font-medium text-roast-400 mb-0.5">{label}</p>
+        <p className="text-xs font-medium text-latte mb-0.5">{label}</p>
         <p className="text-sm text-roast-200">{text}</p>
       </div>
     </div>

@@ -32,6 +32,9 @@ export default {
           800: '#2e1c11',
           900: '#1a0f08',
         },
+        // Text on roast surfaces — both clear 4.5:1 on roast-800 and roast-900
+        latte: '#cdb099',
+        mocha: '#b3927a',
         cream: '#FEF9F3',
         gilt: '#D4A843',
       },

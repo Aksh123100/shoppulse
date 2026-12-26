@@ -2,6 +2,11 @@ import { useState, useEffect, useRef } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { agentChat, sendCampaign, getCampaigns } from '../lib/api'
 import { formatRupees } from '../lib/utils'
+import { markOpportunityActed } from '../lib/actedOpportunities'
+import { STANDARD } from '../lib/motion'
+import { motion } from 'motion/react'
+import FormattedMessage from '../components/FormattedMessage'
+import { useToast } from '../components/Toast'
 import {
   ArrowLeft, Send, Sparkles, Bot, User, Zap, Loader, CheckCircle
 } from 'lucide-react'
@@ -25,6 +30,7 @@ function extractCampaignName(text) {
 export default function CampaignBuilder() {
   const location = useLocation()
   const navigate = useNavigate()
+  const toast = useToast()
   const opportunity = location.state?.opportunity
 
   const [messages, setMessages] = useState([])
@@ -61,9 +67,11 @@ export default function CampaignBuilder() {
     const saved = sessionStorage.getItem(sessionKey)
     if (saved) {
       try {
-        const { messages: savedMessages, conversationHistory: savedHistory } = JSON.parse(saved)
-        setMessages(savedMessages)
-        setConversationHistory(savedHistory)
+        const restored = JSON.parse(saved)
+        setMessages(restored.messages)
+        setConversationHistory(restored.conversationHistory)
+        setDetectedCampaign(restored.detectedCampaign || null)
+        setCampaignNameInput(restored.campaignNameInput || '')
         return
       } catch {
         sessionStorage.removeItem(sessionKey)
@@ -81,9 +89,11 @@ export default function CampaignBuilder() {
   // Persist chat to sessionStorage on every change
   useEffect(() => {
     if (messages.length > 0) {
-      sessionStorage.setItem(sessionKey, JSON.stringify({ messages, conversationHistory }))
+      sessionStorage.setItem(sessionKey, JSON.stringify({
+        messages, conversationHistory, detectedCampaign, campaignNameInput,
+      }))
     }
-  }, [messages, conversationHistory])
+  }, [messages, conversationHistory, detectedCampaign, campaignNameInput])
 
   // After detecting a campaign name in the response text,
   // fetch the latest campaigns and find the matching one to get its ID.
@@ -97,9 +107,11 @@ export default function CampaignBuilder() {
         .sort((a, b) => new Date(b.created_at) - new Date(a.created_at))[0]
       if (match) {
         setDetectedCampaign({ id: match.id, name: match.name })
+        if (opportunity?.id) markOpportunityActed(opportunity.id, match.id)
       }
     } catch (e) {
       console.error('Campaign lookup failed:', e)
+      toast('The campaign was created, but it could not be loaded here. Find it in Campaigns under Drafts.', 'error')
     }
   }
 
@@ -175,6 +187,7 @@ export default function CampaignBuilder() {
       navigate(`/campaigns/${detectedCampaign.id}`)
     } catch (e) {
       console.error(e)
+      toast(e.response?.data?.detail || 'The campaign was not sent. Check your connection and try again.', 'error')
       setSending(false)
     }
   }
@@ -182,8 +195,8 @@ export default function CampaignBuilder() {
   return (
     <div className="flex-1 flex flex-col overflow-hidden">
       {/* Header */}
-      <div className="flex-shrink-0 px-8 py-5 border-b border-roast-700 flex items-center gap-4">
-        <button onClick={() => navigate(-1)} className="btn-ghost p-2">
+      <div className="flex-shrink-0 px-4 sm:px-8 py-5 border-b border-roast-700 flex flex-wrap items-center gap-4">
+        <button onClick={() => navigate(-1)} aria-label="Back" className="btn-ghost p-2">
           <ArrowLeft size={16} />
         </button>
         <div className="flex-1">
@@ -203,7 +216,7 @@ export default function CampaignBuilder() {
               Clear chat
             </button>
           </div>
-          <p className="text-roast-400 text-xs mt-0.5">
+          <p className="text-latte text-xs mt-0.5">
             Describe your intent — the agent segments, personalizes, and plans.
           </p>
         </div>
@@ -212,7 +225,7 @@ export default function CampaignBuilder() {
         {detectedCampaign && (
           <div className="flex items-center gap-3">
             <div className="text-right">
-              <p className="text-xs text-roast-400">Campaign ready</p>
+              <p className="text-xs text-latte">Campaign ready</p>
               <p className="text-sm font-medium text-cream truncate max-w-48">{detectedCampaign.name}</p>
             </div>
             <button
@@ -229,20 +242,28 @@ export default function CampaignBuilder() {
 
       {/* Opportunity banner */}
       {opportunity && (
-        <div className="flex-shrink-0 mx-8 mt-4 card border-gilt/30 bg-gilt/5 flex items-center gap-3 p-4">
-          <Sparkles size={14} className="text-gilt flex-shrink-0" />
-          <div className="flex-1 min-w-0">
-            <p className="text-xs font-medium text-gilt uppercase tracking-wider">Acting on opportunity</p>
+        <motion.div
+          layoutId={`opportunity-${opportunity.id}`}
+          transition={STANDARD}
+          className="flex-shrink-0 mx-4 sm:mx-8 mt-4 rounded-xl border border-gilt/30 bg-roast-800 flex items-center gap-3 p-4"
+        >
+          {/* layout="position" keeps the text from stretching while the card changes size */}
+          <motion.div layout="position" transition={STANDARD} className="flex-1 min-w-0">
+            <p className="text-xs font-medium text-gilt">Acting on opportunity</p>
             <p className="text-cream font-medium text-sm truncate">{opportunity.title}</p>
-          </div>
-          <p className="text-gilt font-display font-bold text-sm flex-shrink-0">
+          </motion.div>
+          <motion.p
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            transition={{ ...STANDARD, delay: 0.25 }}
+            className="text-gilt font-display font-bold text-sm flex-shrink-0">
             {formatRupees(opportunity.revenue_at_stake)} at stake
-          </p>
-        </div>
+          </motion.p>
+        </motion.div>
       )}
 
       {/* Chat messages */}
-      <div className="flex-1 overflow-y-auto px-8 py-6 space-y-4 scrollbar-thin">
+      <div className="flex-1 overflow-y-auto px-4 sm:px-8 py-6 space-y-4 scrollbar-thin">
         {messages.map((msg, i) => (
           <ChatMessage key={i} msg={msg} />
         ))}
@@ -252,14 +273,14 @@ export default function CampaignBuilder() {
         {/* Suggested prompts — only before any user message */}
         {messages.length === 1 && !opportunity && (
           <div className="space-y-2 mt-2">
-            <p className="text-xs text-roast-500 uppercase tracking-wider font-medium">Try asking:</p>
-            <div className="grid grid-cols-2 gap-2">
+            <p className="text-xs text-mocha font-medium">Try asking:</p>
+            <div className="grid sm:grid-cols-2 gap-2">
               {SUGGESTED_PROMPTS.map((p, i) => (
                 <button
                   key={i}
                   onClick={() => sendMessage(p)}
                   disabled={thinking}
-                  className="text-left text-sm text-roast-300 bg-roast-800 hover:bg-roast-700 border border-roast-700 hover:border-roast-500 rounded-lg px-4 py-3 transition-all disabled:opacity-40"
+                  className="text-left text-sm text-latte bg-roast-800 hover:bg-roast-700 border border-roast-700 hover:border-roast-500 rounded-lg px-4 py-3 transition-all disabled:opacity-40"
                 >
                   {p}
                 </button>
@@ -276,7 +297,7 @@ export default function CampaignBuilder() {
               <p className="text-sm font-medium text-cream">
                 Campaign ready: <span className="text-emerald-300">{detectedCampaign.name}</span>
               </p>
-              <p className="text-xs text-roast-400 mt-0.5">
+              <p className="text-xs text-latte mt-0.5">
                 Messages personalized per customer. Hit "Send Now" to fire it.
               </p>
             </div>
@@ -295,12 +316,13 @@ export default function CampaignBuilder() {
       </div>
 
       {/* Input */}
-      <div className="flex-shrink-0 px-8 pb-6 pt-3 border-t border-roast-700">
+      <div className="flex-shrink-0 px-4 sm:px-8 pb-6 pt-3 border-t border-roast-700">
         <div className="flex gap-2 mb-2">
           <input
             type="text"
             value={campaignNameInput}
             onChange={e => setCampaignNameInput(e.target.value)}
+            aria-label="Campaign name"
             placeholder="Campaign name (optional)"
             className="input text-sm flex-1"
             disabled={thinking || !!detectedCampaign}
@@ -314,6 +336,7 @@ export default function CampaignBuilder() {
             onKeyDown={handleKeyDown}
             placeholder="e.g. 'Reach at-risk customers who spent over ₹1000 and haven't returned in 45 days'"
             rows={2}
+            aria-label="Message to the campaign assistant"
             className="input flex-1 resize-none leading-relaxed"
             disabled={thinking}
           />
@@ -326,7 +349,7 @@ export default function CampaignBuilder() {
             {thinking ? 'Thinking…' : 'Send'}
           </button>
         </div>
-        <p className="text-xs text-roast-600 mt-2">Enter to send · Shift+Enter for new line</p>
+        <p className="text-xs text-mocha mt-2">Enter to send · Shift+Enter for new line</p>
       </div>
     </div>
   )
@@ -362,22 +385,6 @@ function ChatMessage({ msg }) {
   )
 }
 
-function FormattedMessage({ content }) {
-  const lines = content.split('\n')
-  return (
-    <div className="space-y-1">
-      {lines.map((line, i) => {
-        if (!line.trim()) return <br key={i} />
-        const html = line
-          .replace(/\*\*(.+?)\*\*/g, '<strong class="text-cream font-semibold">$1</strong>')
-          .replace(/\*(.+?)\*/g, '<em class="text-espresso-300 not-italic font-medium">$1</em>')
-          .replace(/`(.+?)`/g, '<code class="bg-roast-900 text-gilt px-1 rounded text-xs font-mono">$1</code>')
-        return <p key={i} dangerouslySetInnerHTML={{ __html: html }} />
-      })}
-    </div>
-  )
-}
-
 function ThinkingIndicator() {
   return (
     <div className="flex items-start gap-2.5">
@@ -390,7 +397,7 @@ function ThinkingIndicator() {
             <span key={delay} className="w-1.5 h-1.5 rounded-full bg-gilt animate-bounce" style={{ animationDelay: `${delay}ms` }} />
           ))}
         </div>
-        <span className="text-xs text-roast-400">Agent thinking…</span>
+        <span className="text-xs text-latte">Agent thinking…</span>
       </div>
     </div>
   )

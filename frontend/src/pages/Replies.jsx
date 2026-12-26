@@ -1,5 +1,8 @@
 import { useState, useEffect } from 'react'
 import { getFlaggedReplies, respondToReply } from '../lib/api'
+import { parseApiDate } from '../lib/utils'
+import { useToast } from '../components/Toast'
+import ErrorState from '../components/ErrorState'
 import { MessageSquare, Check, ChevronDown, ChevronUp, AlertTriangle } from 'lucide-react'
 
 export default function Replies() {
@@ -10,11 +13,19 @@ export default function Replies() {
   const [responding, setResponding] = useState({})
   const [done, setDone] = useState({})
 
-  useEffect(() => {
+  const [error, setError] = useState(false)
+  const toast = useToast()
+
+  const load = () => {
+    setLoading(true)
+    setError(false)
     getFlaggedReplies()
       .then(r => setReplies(r.data || []))
+      .catch(e => { console.error(e); setError(true) })
       .finally(() => setLoading(false))
-  }, [])
+  }
+
+  useEffect(load, [])
 
   const handleToggle = (id) => {
     setExpandedId(prev => prev === id ? null : id)
@@ -42,6 +53,7 @@ export default function Replies() {
       }, 1200)
     } catch (err) {
       console.error(err)
+      toast('Your response was not saved. Check your connection and try again.', 'error')
     }
     setResponding(r => ({ ...r, [reply.id]: false }))
   }
@@ -53,10 +65,10 @@ export default function Replies() {
   }
 
   return (
-    <div className="flex-1 overflow-y-auto p-8 scrollbar-thin">
+    <div className="flex-1 overflow-y-auto p-4 sm:p-8 scrollbar-thin">
       <div className="mb-6">
         <h1 className="section-title mb-1">Flagged Replies</h1>
-        <p className="text-roast-400 text-sm">
+        <p className="text-latte text-sm">
           Customer replies that need your attention.{' '}
           {replies.length > 0 && (
             <span className="text-orange-400 font-medium">{replies.length} pending</span>
@@ -70,10 +82,12 @@ export default function Replies() {
             <div key={i} className="card h-20 animate-pulse bg-roast-700" />
           ))}
         </div>
+      ) : error ? (
+        <ErrorState message="Could not load replies. Check that the backend is running." onRetry={load} />
       ) : replies.length === 0 ? (
         <div className="card text-center py-16">
-          <MessageSquare size={32} className="mx-auto text-roast-500 mb-3" />
-          <p className="text-roast-300">No flagged replies right now. You're all caught up.</p>
+          <MessageSquare size={32} className="mx-auto text-mocha mb-3" />
+          <p className="text-latte">No flagged replies right now. You're all caught up.</p>
         </div>
       ) : (
         <div className="space-y-3">
@@ -94,8 +108,8 @@ export default function Replies() {
                         {r.reply_type}
                       </span>
                     </div>
-                    <p className="text-xs text-roast-400 mb-2">
-                      {new Date(r.created_at).toLocaleString('en-IN', {
+                    <p className="text-xs text-latte mb-2">
+                      {parseApiDate(r.created_at).toLocaleString('en-IN', {
                         day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit',
                         timeZone: 'Asia/Kolkata'
                       })}
@@ -108,7 +122,7 @@ export default function Replies() {
                   <div className="flex items-center gap-2 flex-shrink-0">
                     {isDone ? (
                       <span className="badge badge-success">
-                        <Check size={10} /> Responded
+                        <Check size={10} /> Saved
                       </span>
                     ) : (
                       <button
@@ -125,18 +139,19 @@ export default function Replies() {
                 {/* Inline reply composer */}
                 {isExpanded && !isDone && (
                   <div className="mt-4 pt-4 border-t border-roast-700">
-                    <p className="text-xs text-roast-400 uppercase tracking-wider font-medium mb-2">Your response</p>
+                    <p className="text-xs text-latte font-medium mb-2">Your response</p>
                     <textarea
+                      aria-label={`Response to ${r.customer_name}`}
                       rows={3}
                       className="input w-full resize-none text-sm leading-relaxed mb-3"
                       value={responseTexts[r.id] || ''}
                       onChange={e => setResponseTexts(t => ({ ...t, [r.id]: e.target.value }))}
                       placeholder="Type your response..."
                     />
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-1.5 text-xs text-roast-500">
+                    <div className="flex flex-wrap gap-3 items-center justify-between">
+                      <div className="flex items-center gap-1.5 text-xs text-mocha">
                         <AlertTriangle size={11} className="text-orange-400" />
-                        This will be sent directly to the customer
+                        This saves your response and clears the flag. It is not delivered to the customer yet.
                       </div>
                       <div className="flex gap-2">
                         <button onClick={() => setExpandedId(null)} className="btn-ghost">
@@ -148,7 +163,7 @@ export default function Replies() {
                           className="btn-primary flex items-center gap-2 disabled:opacity-40"
                         >
                           <Check size={13} />
-                          {responding[r.id] ? 'Sending…' : 'Send Response'}
+                          {responding[r.id] ? 'Saving…' : 'Save response'}
                         </button>
                       </div>
                     </div>

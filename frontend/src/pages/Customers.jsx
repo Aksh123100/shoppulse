@@ -1,7 +1,9 @@
 import { useState, useEffect, useCallback } from 'react'
 import { getCustomers, getCustomerStats } from '../lib/api'
-import { formatRupees, lifecycleBadge, daysSince, channelIcon } from '../lib/utils'
-import { Search, Users } from 'lucide-react'
+import { useSearchParams } from 'react-router-dom'
+import { formatRupees, lifecycleBadge, daysSince } from '../lib/utils'
+import { MessageCircle, Search, Smartphone, Users } from 'lucide-react'
+import ErrorState from '../components/ErrorState'
 
 const STAGES = ['all', 'loyal', 'growing', 'new', 'at_risk', 'churned']
 
@@ -19,7 +21,11 @@ export default function Customers() {
   const [total, setTotal] = useState(0)
   const [loading, setLoading] = useState(true)
   const [search, setSearch] = useState('')
-  const [stage, setStage] = useState('all')
+  const [error, setError] = useState(false)
+  // Kept in the URL so other pages can link straight to a filtered list
+  const [params, setParams] = useSearchParams()
+  const stage = STAGES.includes(params.get('stage')) ? params.get('stage') : 'all'
+  const setStage = (s) => setParams(s === 'all' ? {} : { stage: s }, { replace: true })
   const [page, setPage] = useState(1)
 
   // Load stats once
@@ -29,14 +35,17 @@ export default function Customers() {
 
   const fetchCustomers = useCallback(() => {
     setLoading(true)
+    setError(false)
     const params = { page, page_size: 50 }
     if (search) params.search = search
     if (stage !== 'all') params.lifecycle_stage = stage
     getCustomers(params).then(r => {
       setCustomers(r.data.customers || [])
       setTotal(r.data.total || 0)
-      setLoading(false)
-    })
+    }).catch(e => {
+      console.error(e)
+      setError(true)
+    }).finally(() => setLoading(false))
   }, [search, stage, page])
 
   useEffect(() => {
@@ -45,17 +54,17 @@ export default function Customers() {
   }, [fetchCustomers])
 
   return (
-    <div className="flex-1 overflow-y-auto p-8 scrollbar-thin">
+    <div className="flex-1 overflow-y-auto p-4 sm:p-8 scrollbar-thin">
       <div className="mb-6">
         <h1 className="section-title mb-1">Customer Explorer</h1>
-        <p className="text-roast-400 text-sm">
-          Browse and filter your full customer base. {total.toLocaleString()} shoppers total.
+        <p className="text-latte text-sm">
+          Browse and filter your full customer base. {total.toLocaleString()} {stage === 'all' && !search ? 'in total' : 'match'}.
         </p>
       </div>
 
       {/* Lifecycle breakdown cards */}
       {stats?.stage_breakdown && (
-        <div className="grid grid-cols-5 gap-3 mb-6">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 mb-6">
           {Object.entries(stats.stage_breakdown).map(([s, count]) => (
             <button
               key={s}
@@ -72,11 +81,12 @@ export default function Customers() {
       )}
 
       {/* Filters */}
-      <div className="flex items-center gap-3 mb-6">
-        <div className="relative flex-1 max-w-sm">
-          <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-roast-400" />
+      <div className="flex flex-wrap items-center gap-3 mb-6">
+        <div className="relative flex-1 min-w-[220px] max-w-sm">
+          <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-latte" />
           <input
             type="text"
+            aria-label="Search customers"
             placeholder="Search by name, phone, email..."
             value={search}
             onChange={e => { setSearch(e.target.value); setPage(1) }}
@@ -84,7 +94,7 @@ export default function Customers() {
           />
         </div>
 
-        <div className="flex gap-1">
+        <div className="flex flex-wrap gap-1">
           {STAGES.map(s => (
             <button
               key={s}
@@ -92,7 +102,7 @@ export default function Customers() {
               className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${
                 stage === s
                   ? 'bg-gilt text-roast-900'
-                  : 'bg-roast-800 text-roast-300 hover:bg-roast-700'
+                  : 'bg-roast-800 text-latte hover:bg-roast-700'
               }`}
             >
               {s === 'all' ? 'All' : s.replace('_', ' ')}
@@ -102,8 +112,9 @@ export default function Customers() {
       </div>
 
       {/* Table */}
-      <div className="card p-0 overflow-hidden">
-        <table className="w-full">
+      {error && <ErrorState message="Could not load customers. Check that the backend is running." onRetry={fetchCustomers} />}
+      {!error && <div className="card p-0 overflow-hidden">
+        <div className="overflow-x-auto"><table className="w-full min-w-[760px]">
           <thead>
             <tr className="border-b border-roast-700">
               <th className="text-left px-5 py-3 stat-label">Customer</th>
@@ -128,8 +139,8 @@ export default function Customers() {
               ))
             ) : customers.length === 0 ? (
               <tr>
-                <td colSpan={7} className="text-center py-12 text-roast-400">
-                  <Users size={24} className="mx-auto mb-2 text-roast-600" />
+                <td colSpan={7} className="text-center py-12 text-latte">
+                  <Users size={24} className="mx-auto mb-2 text-mocha" />
                   No customers found.
                 </td>
               </tr>
@@ -140,23 +151,26 @@ export default function Customers() {
               >
                 <td className="px-5 py-3">
                   <p className="text-sm font-medium text-cream">{c.name}</p>
-                  <p className="text-xs text-roast-400">{c.phone}</p>
+                  <p className="text-xs text-latte">{c.phone}</p>
                 </td>
                 <td className="px-5 py-3">
                   <span className={`badge border ${lifecycleBadge(c.lifecycle_stage)}`}>
                     {c.lifecycle_stage.replace('_', ' ')}
                   </span>
                 </td>
-                <td className="px-5 py-3 text-sm text-roast-300">
-                  {channelIcon(c.channel_preference)} {c.channel_preference}
+                <td className="px-5 py-3 text-sm text-latte">
+                  <span className="flex items-center gap-2">
+                    {c.channel_preference === 'whatsapp' ? <MessageCircle size={14} /> : <Smartphone size={14} />}
+                    {c.channel_preference === 'whatsapp' ? 'WhatsApp' : 'SMS'}
+                  </span>
                 </td>
                 <td className="px-5 py-3 text-right text-sm font-medium text-gilt">
                   {formatRupees(c.total_spend)}
                 </td>
-                <td className="px-5 py-3 text-right text-sm text-roast-300">
+                <td className="px-5 py-3 text-right text-sm text-latte">
                   {c.order_count}
                 </td>
-                <td className="px-5 py-3 text-right text-sm text-roast-300">
+                <td className="px-5 py-3 text-right text-sm text-latte">
                   {c.last_purchase_date
                     ? `${daysSince(c.last_purchase_date)}d ago`
                     : '—'}
@@ -169,7 +183,7 @@ export default function Customers() {
                         style={{ width: `${Math.min(100, c.health_score || 0)}%` }}
                       />
                     </div>
-                    <span className="text-xs text-roast-400 w-6 text-right">
+                    <span className="text-xs text-latte w-6 text-right">
                       {Math.round(c.health_score || 0)}
                     </span>
                   </div>
@@ -177,12 +191,12 @@ export default function Customers() {
               </tr>
             ))}
           </tbody>
-        </table>
+        </table></div>
 
         {/* Pagination */}
         {total > 50 && (
           <div className="flex items-center justify-between px-5 py-3 border-t border-roast-700">
-            <p className="text-xs text-roast-400">
+            <p className="text-xs text-latte">
               Showing {Math.min((page - 1) * 50 + 1, total)}–{Math.min(page * 50, total)} of {total.toLocaleString()}
             </p>
             <div className="flex gap-2">
@@ -203,7 +217,7 @@ export default function Customers() {
             </div>
           </div>
         )}
-      </div>
+      </div>}
     </div>
   )
 }

@@ -6,19 +6,28 @@ export const formatRupees = (amount) => {
 
 export const formatPercent = (rate) => `${Math.round(rate * 100)}%`
 
+// The API sends UTC timestamps without a timezone suffix, which browsers would read as local time.
+export const parseApiDate = (dateStr) =>
+  new Date(/(Z|[+-]\d{2}:?\d{2})$/.test(dateStr) ? dateStr : `${dateStr}Z`)
+
+export const timeAgo = (dateStr) => {
+  const minutes = Math.floor((Date.now() - parseApiDate(dateStr).getTime()) / 60000)
+  if (minutes < 1) return 'just now'
+  if (minutes < 60) return `${minutes} min ago`
+  const hours = Math.floor(minutes / 60)
+  return hours < 24 ? `${hours} hr ago` : `${Math.floor(hours / 24)}d ago`
+}
+
 export const daysSince = (dateStr) => {
   if (!dateStr) return null
-  const diff = Date.now() - new Date(dateStr).getTime()
+  const diff = Date.now() - parseApiDate(dateStr).getTime()
   return Math.floor(diff / (1000 * 60 * 60 * 24))
 }
 
-export const lifecycleColor = (stage) => ({
-  loyal: 'text-emerald-400',
-  growing: 'text-blue-400',
-  new: 'text-purple-400',
-  at_risk: 'text-orange-400',
-  churned: 'text-red-400',
-}[stage] || 'text-gray-400')
+export const stageLabel = (stage) => {
+  const text = stage.replace('_', ' ')
+  return text.charAt(0).toUpperCase() + text.slice(1)
+}
 
 export const lifecycleBadge = (stage) => ({
   loyal: 'bg-emerald-900/50 text-emerald-300 border-emerald-800',
@@ -27,17 +36,3 @@ export const lifecycleBadge = (stage) => ({
   at_risk: 'bg-orange-900/50 text-orange-300 border-orange-800',
   churned: 'bg-red-900/50 text-red-300 border-red-800',
 }[stage] || 'bg-gray-800 text-gray-300 border-gray-700')
-
-export const urgencyBadge = (urgency) => ({
-  critical: 'badge-critical',
-  high: 'badge-high',
-  medium: 'badge-medium',
-}[urgency] || 'badge')
-
-export const urgencyLabel = (urgency) => ({
-  critical: '🔴 URGENT',
-  high: '🟠 HIGH',
-  medium: '🟡 MEDIUM',
-}[urgency] || urgency)
-
-export const channelIcon = (channel) => channel === 'whatsapp' ? '💬' : '📱'
