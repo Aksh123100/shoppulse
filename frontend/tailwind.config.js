@@ -39,8 +39,8 @@ export default {
         gilt: '#D4A843',
       },
       fontFamily: {
-        sans: ['Inter', 'system-ui', 'sans-serif'],
-        display: ['Playfair Display', 'Georgia', 'serif'],
+        sans: ['Anek Latin Variable', 'system-ui', 'sans-serif'],
+        display: ['Rozha One', 'Georgia', 'serif'],
       },
     },
   },

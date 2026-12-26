@@ -5,7 +5,6 @@
 @layer base {
   body {
     @apply bg-roast-900 text-cream font-sans;
-    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   }
 
   * {
@@ -14,6 +13,8 @@
 
   .font-display {
     font-variant-numeric: lining-nums;
+    font-weight: 400;
+    font-synthesis: none;
   }
 
   :focus-visible {
@@ -33,6 +34,11 @@
   .btn-primary {
     @apply bg-gilt text-roast-900 font-semibold px-4 py-2 rounded-lg
            hover:bg-espresso-400 transition-colors duration-150 text-sm;
+  }
+
+  .btn-gold {
+    @apply bg-[#f5b82e] text-roast-900 font-semibold px-3 sm:px-4 py-2 rounded-lg text-[15px]
+           hover:bg-[#ffc94d] active:scale-[0.98] transition disabled:opacity-40 disabled:pointer-events-none;
   }
 
   .btn-secondary {
@@ -114,32 +120,8 @@
   animation: pulse-dot 1.5s ease-in-out infinite;
 }
 
-/* Steam above the cup on the Opportunities page */
-@keyframes steam {
-  0% { opacity: 0; transform: translateY(14px) scaleX(0.9); }
-  35% { opacity: 0.5; }
-  100% { opacity: 0; transform: translateY(-26px) scaleX(1.25); }
-}
-
-.steam {
-  transform-box: fill-box;
-  transform-origin: center bottom;
-  animation: steam 6s cubic-bezier(0.37, 0, 0.63, 1) infinite both;
-}
-
-@keyframes warm-glow {
-  0%, 100% { opacity: 0.55; transform: translate(0, 0) scale(1); }
-  50% { opacity: 0.9; transform: translate(-3%, -4%) scale(1.08); }
-}
-
-.warm-glow {
-  background: radial-gradient(closest-side, rgba(212, 154, 66, 0.22), transparent);
-  animation: warm-glow 14s ease-in-out infinite;
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .live-dot, .steam, .warm-glow, .animate-pulse, .animate-bounce {
+  .live-dot, .animate-pulse, .animate-bounce {
     animation: none;
   }
-  .steam { opacity: 0.25; }
 }

@@ -96,6 +96,26 @@ def customer_stats(db: Session = Depends(get_db)):
     }
 
 
+@router.get("/map")
+def customer_map(db: Session = Depends(get_db)):
+    """Every customer, with only what the live map draws. No phone or email."""
+    rows = db.query(
+        Customer.id, Customer.name, Customer.lifecycle_stage, Customer.total_spend,
+        Customer.order_count, Customer.last_purchase_date,
+    ).order_by(desc(Customer.total_spend), Customer.id).all()
+    return [
+        {
+            "id": r.id,
+            "name": r.name,
+            "stage": r.lifecycle_stage.value,
+            "spend": r.total_spend or 0,
+            "orders": r.order_count or 0,
+            "last_purchase_date": r.last_purchase_date,
+        }
+        for r in rows
+    ]
+
+
 @router.get("/{customer_id}", response_model=CustomerDetail)
 def get_customer(customer_id: str, db: Session = Depends(get_db)):
     customer = db.query(Customer).filter(Customer.id == customer_id).first()

@@ -1,6 +1,6 @@
 import { BrowserRouter, Routes, Route } from 'react-router-dom'
 import { LayoutGroup, MotionConfig } from 'motion/react'
-import Sidebar from './components/Sidebar'
+import TopBar from './components/TopBar'
 import { ToastProvider } from './components/Toast'
 import OpportunityFeed from './pages/OpportunityFeed'
 import Customers from './pages/Customers'
@@ -15,8 +15,8 @@ export default function App() {
       {/* "user" turns movement into plain fades for people who ask for reduced motion */}
       <MotionConfig reducedMotion="user">
         <ToastProvider>
-          <div className="flex flex-col md:flex-row h-dvh overflow-hidden">
-            <Sidebar />
+          <div className="flex flex-col h-dvh overflow-hidden">
+            <TopBar />
             <main className="flex-1 overflow-hidden flex flex-col min-w-0 min-h-0">
               {/* Lets an opportunity card grow into the campaign builder across routes */}
               <LayoutGroup>

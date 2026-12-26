@@ -1,273 +1,209 @@
-import { useState, useEffect, useCallback } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
-import { motion } from 'motion/react'
-import { RefreshCw, Sparkles } from 'lucide-react'
-import { getOpportunities, getCustomerStats } from '../lib/api'
-import { getActedOpportunities } from '../lib/actedOpportunities'
-import { formatRupees, timeAgo } from '../lib/utils'
-import { STANDARD } from '../lib/motion'
-import { useToast } from '../components/Toast'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { getCustomerMap, getOpportunities } from '../lib/api'
+import { markIntroPlayed, shouldPlayIntro } from '../lib/intro'
+import { daysSince, formatRupeesFull } from '../lib/utils'
+import { activityByCustomer, jobFor, resumePolling, useAgent } from '../agent/agentStore'
+import AgentPanel from '../agent/AgentPanel'
+import Phone from '../agent/Phone'
+import useTypewriter from '../agent/useTypewriter'
+import CustomerMap from '../map/CustomerMap'
 import CountUp from '../components/CountUp'
 import ErrorState from '../components/ErrorState'
-import RevenueCup, { layerFor } from '../components/RevenueCup'
-import StageBar from '../components/StageBar'
+import StakeGlass from '../components/StakeGlass'
 
 const REFRESH_MS = 60000 // matches how often the backend scans
+const PHONE_QUERY = '(max-width: 767px)'
+const NOTHING = new Map()
 
-const URGENCY = {
-  critical: { label: 'Act now', className: 'badge-critical' },
-  high: { label: 'High urgency', className: 'badge-high' },
-  medium: { label: 'Medium urgency', className: 'badge-medium' },
+function useMediaQuery(query) {
+  const [matches, setMatches] = useState(() => window.matchMedia(query).matches)
+  useEffect(() => {
+    const list = window.matchMedia(query)
+    const onChange = () => setMatches(list.matches)
+    list.addEventListener('change', onChange)
+    return () => list.removeEventListener('change', onChange)
+  }, [query])
+  return matches
 }
 
-const CHANNELS = { whatsapp: 'WhatsApp', sms: 'SMS' }
-
-function getGreeting() {
-  const h = new Date().getHours()
-  if (h < 12) return 'Good morning.'
-  if (h < 17) return 'Good afternoon.'
-  return 'Good evening.'
+function useSize() {
+  const [size, setSize] = useState({ width: 0, height: 0 })
+  const ref = useCallback((el) => {
+    if (!el) return
+    const measure = () => setSize({ width: el.offsetWidth, height: el.offsetHeight })
+    measure()
+    new ResizeObserver(measure).observe(el)
+  }, [])
+  return [ref, size]
 }
+
+const matches = (c, criteria) =>
+  c.stage === criteria.lifecycle_stage && c.orders >= (criteria.min_orders || 0)
 
 export default function OpportunityFeed() {
-  const [opportunities, setOpportunities] = useState([])
+  const [opportunities, setOpportunities] = useState(null)
+  const [customers, setCustomers] = useState(null)
   const [scannedAt, setScannedAt] = useState(null)
-  const [stats, setStats] = useState(null)
-  const [loading, setLoading] = useState(true)
-  const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState(false)
-  const [activeId, setActiveId] = useState(null)
-  const [acted] = useState(getActedOpportunities)
-  const navigate = useNavigate()
-  const toast = useToast()
+  const [criteria, setCriteria] = useState(null)
+  const [intro] = useState(shouldPlayIntro)
+  const agent = useAgent()
+  const flat = useMediaQuery(PHONE_QUERY)
+  const [stageRef, stage] = useSize()
+  const [headingRef, heading] = useSize()
 
   const load = useCallback(async () => {
-    // The stage counts are a bonus: if they fail, still show the opportunities.
-    const [oppRes, statsRes] = await Promise.allSettled([getOpportunities(), getCustomerStats()])
-    if (statsRes.status === 'fulfilled') setStats(statsRes.value.data)
-    if (oppRes.status === 'rejected') throw oppRes.reason
-    const { data } = oppRes.value
-    setOpportunities(Array.isArray(data?.opportunities) ? data.opportunities : [])
-    setScannedAt(data?.last_updated || data?.last_scanned || null)
+    const [opps, map] = await Promise.all([getOpportunities(), getCustomerMap()])
+    setOpportunities(opps.data.opportunities)
+    setCustomers(map.data)
+    setScannedAt(opps.data.last_updated)
     setError(false)
   }, [])
-
   const loadFirst = useCallback(() => {
-    setLoading(true)
-    setError(false)
-    load()
-      .catch(e => { console.error(e); setError(true) })
-      .finally(() => setLoading(false))
+    load().catch(e => { console.error(e); setError(true) })
   }, [load])
 
   useEffect(() => {
     loadFirst()
-    const timer = setInterval(() => {
-      if (!document.hidden) load().catch(console.error)
-    }, REFRESH_MS)
+    resumePolling()
+    const timer = setInterval(() => { if (!document.hidden) load().catch(console.error) }, REFRESH_MS)
     return () => clearInterval(timer)
   }, [load, loadFirst])
 
-  const refresh = async () => {
-    setRefreshing(true)
-    try {
-      await load()
-    } catch (e) {
-      console.error(e)
-      toast('Could not refresh. Showing the last results.', 'error')
+  const ready = Boolean(opportunities && customers)
+  useEffect(() => {
+    if (!ready) return
+    const timer = setTimeout(markIntroPlayed, 600)
+    return () => clearTimeout(timer)
+  }, [ready])
+
+  const openId = opportunities?.some(o => o.id === agent.openId) ? agent.openId : null
+  const job = jobFor(agent, openId)
+  const opened = opportunities?.find(o => o.id === openId)
+  const segment = useMemo(() => {
+    if (job.segment || !opened || !customers || !job.draft) return job.segment
+    // The agent failed before selecting anyone and the user wrote the message: apply the same criteria here
+    const members = customers.filter(c => matches(c, opened.segment_criteria))
+    const [top] = members
+    return {
+      customer_ids: members.map(c => c.id),
+      count: members.length,
+      sample: top && {
+        first_name: top.name.split(' ')[0], days: daysSince(top.last_purchase_date),
+        order_count: top.orders, total_spend: top.spend,
+      },
     }
-    setRefreshing(false)
+  }, [job.segment, job.draft, opened, customers])
+  const selectedIds = openId ? segment?.customer_ids || null : null
+
+  // Everything that happened this session, across all campaigns
+  const activity = useMemo(() => {
+    const sent = Object.values(agent.jobs).filter(j => j.activity)
+    if (!sent.length && job.status !== 'sent') return NOTHING
+    const all = new Map()
+    if (openId) {
+      // Until the first report arrives, every message in this campaign is still waiting
+      if (job.status === 'sent' && !job.activity) selectedIds?.forEach(id => all.set(id, { status: 'pending' }))
+      return activityByCustomer(job.activity, all)
+    }
+    sent.forEach(j => activityByCustomer(j.activity, all))
+    return all
+  }, [agent.jobs, openId, selectedIds])
+
+  // An order can move a customer to another stage, so fetch the map again when one arrives
+  const orders = Object.values(agent.jobs).reduce(
+    (n, j) => n + (j.activity?.messages.filter(m => m.status === 'purchased').length || 0), 0)
+  const lastOrders = useRef(orders)
+  useEffect(() => {
+    if (orders !== lastOrders.current) {
+      lastOrders.current = orders
+      load().catch(console.error)
+    }
+  }, [orders, load])
+
+  const highlightIds = useMemo(
+    () => (criteria && customers ? customers.filter(c => matches(c, criteria)).map(c => c.id) : null),
+    [criteria, customers],
+  )
+
+  const typed = useTypewriter(job.message, job.typeOut)
+  const total = opportunities?.reduce((sum, o) => sum + o.revenue_at_stake, 0) || 0
+  const reach = opportunities?.reduce((sum, o) => sum + o.customer_count, 0) || 0
+
+  // On short screens an open campaign needs the room more than the headline does
+  const compact = Boolean(openId) && !flat && stage.height > 0 && stage.height < 740
+  const free = Math.max(stage.height - heading.height, 0)
+  const phoneHeight = Math.round(Math.min(410, Math.max(230, free - 222)))
+  const phone = flat ? { width: 110, height: 110 } : { width: Math.max(188, Math.round(phoneHeight * 0.56)), height: phoneHeight }
+
+  if (error && !ready) {
+    return (
+      <div className="p-4 sm:p-8">
+        <ErrorState message="Could not load your customers. Check that the backend is running." onRetry={loadFirst} />
+      </div>
+    )
   }
 
-  const act = (opp) => navigate('/campaigns/new', { state: { opportunity: opp } })
-
-  const open = opportunities.filter(o => !acted[o.id])
-  const started = opportunities.filter(o => acted[o.id])
-  const [top, ...rest] = open
-  const atStake = open.reduce((sum, o) => sum + (o.revenue_at_stake || 0), 0)
-
   return (
-    <motion.div layoutScroll className="flex-1 overflow-y-auto scrollbar-thin">
-      <div className="max-w-6xl mx-auto px-4 py-6 sm:p-8 lg:px-10">
-        {loading ? <LoadingState /> : error ? (
-          <ErrorState message="Could not load opportunities. Check that the backend is running." onRetry={loadFirst} />
-        ) : (
-          <>
-            <header className="flex flex-wrap items-start justify-between gap-4 mb-8">
-              <div>
-                <h1 className="font-display text-3xl sm:text-4xl font-semibold text-cream leading-tight text-balance">
-                  {getGreeting()}
-                  {open.length > 0 && <><br /><CountUp value={atStake} format={formatRupees} /> is at stake today.</>}
-                </h1>
-                <p className="text-latte mt-3 max-w-prose">
-                  {open.length > 0
-                    ? `${open.length} ${open.length === 1 ? 'group' : 'groups'} of customers worth reaching, biggest first.`
-                    : started.length > 0
-                      ? 'Every opportunity has a campaign.'
-                      : 'No opportunities right now.'}
-                </p>
-              </div>
-              <div className="flex items-center gap-2 text-sm text-mocha">
-                {scannedAt && <span>Scanned {timeAgo(scannedAt)}</span>}
-                <button onClick={refresh} disabled={refreshing} className="btn-ghost flex items-center gap-2 disabled:opacity-50">
-                  <RefreshCw size={14} className={refreshing ? 'animate-spin' : ''} />
-                  Refresh
-                </button>
-              </div>
-            </header>
-
-            {top ? (
-              <div className="grid lg:grid-cols-[minmax(0,1fr)_300px] gap-8 lg:gap-12 items-center mb-10">
-                <div className="lg:order-2 w-52 sm:w-60 lg:w-full mx-auto">
-                  <RevenueCup opportunities={open} activeId={activeId} onHover={setActiveId} />
-                </div>
-                <ul>
-                  <Entrance index={0}>
-                    <TopOpportunity opp={top} onAct={() => act(top)} onHover={setActiveId} />
-                  </Entrance>
-                  {rest.map((opp, i) => (
-                    <Entrance key={opp.id} index={i + 1}>
-                      <OpportunityRow
-                        opp={opp}
-                        layer={i + 1}
-                        active={activeId === opp.id}
-                        onAct={() => act(opp)}
-                        onHover={setActiveId}
-                      />
-                    </Entrance>
-                  ))}
-                </ul>
-              </div>
-            ) : started.length === 0 && (
-              <div className="card text-center py-14 mb-10">
-                <p className="text-cream">Nothing needs your attention yet.</p>
-                <p className="text-latte text-sm mt-1 mb-5">
-                  Customers are scanned every minute. New opportunities show up here on their own.
-                </p>
-                <Link to="/campaigns/new" className="btn-primary inline-block">Start a campaign</Link>
-              </div>
+    <div id="live-page" className="flex-1 min-h-0 overflow-y-auto scrollbar-thin">
+      <div className="lg:h-full lg:min-h-[560px] lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(380px,430px)]">
+        <section ref={stageRef} aria-label="Customer map" className={`relative md:h-[860px] lg:h-full ${openId ? 'h-[330px]' : 'h-[660px]'}`}>
+          <div ref={headingRef} className="relative z-10 pointer-events-none px-4 md:px-8 pt-5 md:pt-6 flex items-end justify-between gap-x-8 gap-y-4">
+            <h1 className={openId ? 'hidden md:block' : ''}>
+              <span className="block text-lg md:text-xl text-latte leading-tight">Your agent found</span>
+              <span className="block font-display text-cream leading-[0.95] tracking-[-0.02em] min-h-[0.95em]" style={{ fontSize: compact ? 60 : flat ? '19vw' : `clamp(64px, min(${Math.round(stage.width * 0.118)}px, 15.5vh), 150px)` }}>
+                {ready && <CountUp value={total} format={formatRupeesFull} intro={intro} />}
+              </span>
+              <span className="block text-lg md:text-xl text-latte leading-tight mt-2">
+                {ready ? `at stake with ${reach} of your ${customers.length} customers` : 'Reading your customers'}
+              </span>
+            </h1>
+            {ready && opportunities.length > 0 && !compact && stage.width >= 800 && (
+              <div className="hidden md:block"><StakeGlass opportunities={opportunities} intro={intro} /></div>
             )}
+          </div>
+          {ready && stage.width > 0 && (
+            <CustomerMap
+              customers={customers}
+              selectedIds={selectedIds}
+              highlightIds={openId ? null : highlightIds}
+              activity={activity}
+              working={job.status === 'drafting' || typed.typing}
+              flat={flat}
+              intro={intro}
+              insetTop={heading.height}
+              phone={phone}
+            >
+              {flat ? (
+                <p className="text-center leading-tight text-sm text-latte w-28">
+                  <span className="block font-display text-4xl text-cream">{selectedIds?.length}</span>
+                  customers selected
+                </p>
+              ) : (
+                <Phone
+                  size={phone}
+                  sample={segment?.sample}
+                  count={segment?.count}
+                  message={typed.text}
+                  typing={typed.typing || (job.status === 'drafting' && Boolean(job.message))}
+                  waiting={job.status === 'failed' ? 'No message yet' : 'The message appears here as the agent writes it'}
+                  replies={job.activity?.replies.slice(-2)}
+                  more={job.activity?.replies.length > 2 ? `${job.activity.replies.length} replies so far` : null}
+                />
+              )}
+            </CustomerMap>
+          )}
+        </section>
 
-            {started.length > 0 && (
-              <section className="mb-10">
-                <h2 className="text-sm text-latte mb-2">Campaign created this session</h2>
-                <ul className="divide-y divide-roast-700 border-y border-roast-700">
-                  {started.map(opp => (
-                    <li key={opp.id} className="flex items-center justify-between gap-4 py-3">
-                      <span className="text-cream text-sm">{opp.title}</span>
-                      <Link to={`/campaigns/${acted[opp.id]}`} className="btn-ghost flex-shrink-0">View campaign</Link>
-                    </li>
-                  ))}
-                </ul>
-              </section>
-            )}
-
-            {stats && <StageBar stats={stats} />}
-          </>
-        )}
-      </div>
-    </motion.div>
-  )
-}
-
-function Entrance({ index, children }) {
-  return (
-    <motion.li
-      initial={{ opacity: 0, y: 20 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ ...STANDARD, delay: 0.1 + Math.min(index, 4) * 0.07 }}
-    >
-      {children}
-    </motion.li>
-  )
-}
-
-const hoverProps = (opp, onHover) => ({
-  onPointerEnter: () => onHover(opp.id),
-  onPointerLeave: () => onHover(null),
-  onFocus: () => onHover(opp.id),
-  onBlur: () => onHover(null),
-})
-
-function Swatch({ layer }) {
-  return (
-    <span
-      aria-hidden="true"
-      className="w-3 h-3 rounded-full flex-shrink-0 ring-1 ring-cream/25"
-      style={{ background: layerFor(layer).fill }}
-    />
-  )
-}
-
-function UrgencyBadge({ urgency }) {
-  const { label, className } = URGENCY[urgency] || URGENCY.medium
-  return <span className={className}>{label}</span>
-}
-
-// The scanner and the SQL fallback name their explanation differently
-const reasonFor = (opp) => opp.window_note || opp.ai_reasoning
-
-function TopOpportunity({ opp, onAct, onHover }) {
-  return (
-    <motion.article
-      layoutId={`opportunity-${opp.id}`}
-      transition={STANDARD}
-      whileHover={{ y: -3 }}
-      className="rounded-2xl bg-roast-800 border border-roast-600 p-5 sm:p-7 mb-3"
-      {...hoverProps(opp, onHover)}
-    >
-      <div className="flex items-center gap-3 mb-4">
-        <Swatch layer={0} />
-        <UrgencyBadge urgency={opp.urgency} />
-      </div>
-      <h2 className="font-display text-2xl font-semibold text-cream text-balance">{opp.title}</h2>
-      <p className="text-latte mt-2 max-w-prose">{opp.subtitle}</p>
-      {reasonFor(opp) && <p className="text-latte text-sm mt-3 max-w-prose">{reasonFor(opp)}</p>}
-      <div className="flex flex-wrap items-center gap-x-5 gap-y-3 mt-6">
-        <button onClick={onAct} className="btn-primary flex items-center gap-2 !px-5 !py-2.5">
-          <Sparkles size={14} />
-          {opp.cta || 'Build a campaign'}
-        </button>
-        <p className="text-sm text-latte">
-          <span className="text-gilt font-semibold">{formatRupees(opp.revenue_at_stake || 0)}</span> at stake
-          {opp.recommended_channel && `, best reached on ${CHANNELS[opp.recommended_channel] || opp.recommended_channel}`}
-        </p>
-      </div>
-    </motion.article>
-  )
-}
-
-function OpportunityRow({ opp, layer, active, onAct, onHover }) {
-  return (
-    <motion.article
-      layoutId={`opportunity-${opp.id}`}
-      transition={STANDARD}
-      className={`rounded-xl px-5 sm:px-7 py-4 flex flex-wrap sm:flex-nowrap items-center gap-x-5 gap-y-3 transition-colors duration-150 ${active ? 'bg-roast-800' : ''}`}
-      {...hoverProps(opp, onHover)}
-    >
-      <Swatch layer={layer} />
-      <div className="flex-1 min-w-[200px]">
-        <h2 className="font-medium text-cream">{opp.title}</h2>
-        <p className="text-sm text-latte mt-0.5">{opp.subtitle}</p>
-      </div>
-      <p className="text-gilt font-semibold tabular-nums">{formatRupees(opp.revenue_at_stake || 0)}</p>
-      <button onClick={onAct} className="btn-secondary flex-shrink-0">{opp.cta || 'Build a campaign'}</button>
-    </motion.article>
-  )
-}
-
-function LoadingState() {
-  return (
-    <div role="status" aria-label="Loading opportunities" className="animate-pulse">
-      <div className="h-9 w-56 rounded-lg bg-roast-800 mb-3" />
-      <div className="h-9 w-80 max-w-full rounded-lg bg-roast-800 mb-10" />
-      <div className="grid lg:grid-cols-[minmax(0,1fr)_300px] gap-12">
-        <div className="space-y-4">
-          <div className="h-60 rounded-2xl bg-roast-800" />
-          <div className="h-16 rounded-xl bg-roast-800" />
-          <div className="h-16 rounded-xl bg-roast-800" />
-        </div>
-        <div className="hidden lg:block h-80 rounded-2xl bg-roast-800" />
+        <aside id="agent-panel" aria-label="Agent" className="lg:overflow-y-auto scrollbar-thin px-4 pb-8 md:px-8 lg:px-5 lg:py-5">
+          {ready ? (
+            <AgentPanel opportunities={opportunities} agent={{ ...agent, openId }} onHighlight={setCriteria} flat={flat} typing={typed.typing} scannedAt={scannedAt} />
+          ) : (
+            <div role="status" aria-label="Loading opportunities" className="space-y-3 animate-pulse">
+              {[56, 40, 40].map((h, i) => <div key={i} className="rounded-2xl bg-roast-800" style={{ height: h * 4 }} />)}
+            </div>
+          )}
+        </aside>
       </div>
     </div>
   )

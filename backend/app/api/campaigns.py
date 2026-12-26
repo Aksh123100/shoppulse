@@ -9,7 +9,7 @@ import httpx
 from app.core.database import get_db
 from app.core.config import settings
 from app.models.models import (
-    Campaign, CampaignMessage, Customer, CampaignMemory,
+    Campaign, CampaignMessage, Customer, CampaignMemory, CustomerReply,
     CampaignStatus, MessageStatus, Channel
 )
 from pydantic import BaseModel
@@ -216,6 +216,37 @@ def get_campaign_live(campaign_id: str, db: Session = Depends(get_db)):
         "click_rate": round(clicked / opened, 3) if opened > 0 else 0,
         "conversion_rate": round(purchased / clicked, 3) if clicked > 0 else 0,
         "timestamp": datetime.utcnow().isoformat(),
+    }
+
+
+@router.get("/{campaign_id}/activity")
+def get_campaign_activity(campaign_id: str, db: Session = Depends(get_db)):
+    """What has happened to each message, and what customers wrote back."""
+    campaign = db.query(Campaign).filter(Campaign.id == campaign_id).first()
+    if not campaign:
+        raise HTTPException(status_code=404, detail="Campaign not found")
+
+    messages = db.query(CampaignMessage.customer_id, CampaignMessage.status).filter(
+        CampaignMessage.campaign_id == campaign_id
+    ).all()
+    replies = db.query(CustomerReply, Customer.name).join(
+        Customer, Customer.id == CustomerReply.customer_id
+    ).filter(CustomerReply.campaign_id == campaign_id).order_by(CustomerReply.created_at).all()
+
+    return {
+        "status": campaign.status.value,
+        "messages": [{"customer_id": m.customer_id, "status": m.status.value} for m in messages],
+        "replies": [
+            {
+                "id": r.id,
+                "customer_id": r.customer_id,
+                "customer_name": name,
+                "message": r.message,
+                "reply_type": r.reply_type.value,
+                "created_at": r.created_at,
+            }
+            for r, name in replies
+        ],
     }
 
 

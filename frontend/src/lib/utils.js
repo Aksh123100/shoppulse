@@ -4,6 +4,9 @@ export const formatRupees = (amount) => {
   return `₹${Math.round(amount)}`
 }
 
+// Exact amount with Indian digit grouping, e.g. ₹1,41,940
+export const formatRupeesFull = (amount) => `₹${Math.round(amount).toLocaleString('en-IN')}`
+
 export const formatPercent = (rate) => `${Math.round(rate * 100)}%`
 
 // The API sends UTC timestamps without a timezone suffix, which browsers would read as local time.

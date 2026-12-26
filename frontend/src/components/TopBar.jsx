@@ -5,7 +5,7 @@ import { BarChart3, Menu, MessageSquare, Send, Users, X, Zap } from 'lucide-reac
 import { QUICK, STANDARD } from '../lib/motion'
 
 const navItems = [
-  { to: '/', icon: Zap, label: 'Opportunities' },
+  { to: '/', icon: Zap, label: 'Live map' },
   { to: '/campaigns', icon: BarChart3, label: 'Campaigns' },
   { to: '/campaigns/new', icon: Send, label: 'New campaign' },
   { to: '/customers', icon: Users, label: 'Customers' },
@@ -18,7 +18,7 @@ function activePath(pathname) {
   return navItems.find(i => i.to !== '/' && pathname.startsWith(i.to))?.to ?? '/'
 }
 
-export default function Sidebar() {
+export default function TopBar() {
   const { pathname } = useLocation()
   const [open, setOpen] = useState(false)
 
@@ -32,46 +32,35 @@ export default function Sidebar() {
   }, [open])
 
   return (
-    <>
-      <aside className="hidden md:flex w-56 flex-shrink-0 border-r border-roast-700 flex-col">
-        <div className="px-5 py-6"><Brand /></div>
-        <NavLinks pathname={pathname} markerId="nav-desktop" className="px-3" />
-      </aside>
-
-      <header className="md:hidden relative z-40 flex-shrink-0 bg-roast-900 border-b border-roast-700">
-        <div className="flex items-center justify-between px-4 py-3">
-          <Brand />
-          <button
-            onClick={() => setOpen(o => !o)}
-            aria-expanded={open}
-            aria-controls="mobile-nav"
-            aria-label={open ? 'Close menu' : 'Open menu'}
-            className="p-2.5 -mr-2 rounded-lg text-cream"
+    <header className="relative z-40 flex-shrink-0 bg-roast-900 border-b border-roast-700">
+      <div className="flex items-center justify-between gap-6 px-4 md:px-8 h-14">
+        <Brand />
+        <NavLinks pathname={pathname} markerId="nav-desktop" className="hidden md:flex gap-1 mr-auto" />
+        <button
+          onClick={() => setOpen(o => !o)}
+          aria-expanded={open}
+          aria-controls="mobile-nav"
+          aria-label={open ? 'Close menu' : 'Open menu'}
+          className="md:hidden p-2.5 -mr-2 rounded-lg text-cream"
+        >
+          {open ? <X size={20} /> : <Menu size={20} />}
+        </button>
+      </div>
+      <AnimatePresence>
+        {open && (
+          <motion.div
+            id="mobile-nav"
+            initial={{ opacity: 0, y: -12 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -8 }}
+            transition={QUICK}
+            className="md:hidden absolute inset-x-0 top-full bg-roast-900 border-b border-roast-700 shadow-2xl shadow-black/60"
           >
-            {open ? <X size={20} /> : <Menu size={20} />}
-          </button>
-        </div>
-        <AnimatePresence>
-          {open && (
-            <motion.div
-              id="mobile-nav"
-              initial={{ opacity: 0, y: -12 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -8 }}
-              transition={QUICK}
-              className="absolute inset-x-0 top-full bg-roast-900 border-b border-roast-700 shadow-2xl shadow-black/60"
-            >
-              <NavLinks
-                pathname={pathname}
-                markerId="nav-mobile"
-                className="p-3"
-                onNavigate={() => setOpen(false)}
-              />
-            </motion.div>
-          )}
-        </AnimatePresence>
-      </header>
-    </>
+            <NavLinks pathname={pathname} markerId="nav-mobile" className="p-3 space-y-1" onNavigate={() => setOpen(false)} />
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </header>
   )
 }
 
@@ -79,10 +68,10 @@ function Brand() {
   return (
     <div className="flex items-center gap-2.5">
       <img src="/brew-icon.svg" alt="" className="w-8 h-8" />
-      <div>
-        <p className="font-display font-semibold text-cream text-sm leading-tight">ShopPulse</p>
-        <p className="text-mocha text-xs">by Brew & Co.</p>
-      </div>
+      <p className="leading-none">
+        <span className="font-display text-cream text-xl">ShopPulse</span>
+        <span className="hidden sm:block text-mocha text-xs mt-0.5">for Brew & Co.</span>
+      </p>
     </div>
   )
 }
@@ -90,7 +79,7 @@ function Brand() {
 function NavLinks({ pathname, markerId, className, onNavigate }) {
   const active = activePath(pathname)
   return (
-    <nav aria-label="Main" className={`space-y-1 ${className}`}>
+    <nav aria-label="Main" className={className}>
       {navItems.map(({ to, icon: Icon, label }) => {
         const isActive = to === active
         return (
@@ -106,9 +95,7 @@ function NavLinks({ pathname, markerId, className, onNavigate }) {
                 layoutId={markerId}
                 transition={STANDARD}
                 className="absolute inset-0 rounded-lg bg-roast-700"
-              >
-                <span className="absolute left-0 inset-y-2 w-[3px] rounded-full bg-gilt" />
-              </motion.span>
+              />
             )}
             <Icon size={16} className="relative" />
             <span className="relative">{label}</span>
