@@ -292,12 +292,18 @@ Reply with just the single word, nothing else."""
 #   Only fires when a campaign completes — maybe 2-3 times in a demo
 # ─────────────────────────────────────────────
 
+# A campaign is "completed" once every message is out, but opens and orders keep arriving
+# for several minutes. Saving results sooner would teach the agent from half the data.
+RESULTS_SETTLE_TIME = timedelta(minutes=7)
+
+
 async def memory_updater():
     db = get_db_session()
     try:
         # ── PURE SQL DETECTION — zero AI ──
         completed_without_memory = db.query(Campaign)\
             .filter(Campaign.status == CampaignStatus.completed)\
+            .filter(Campaign.completed_at <= datetime.utcnow() - RESULTS_SETTLE_TIME)\
             .outerjoin(CampaignMemory, CampaignMemory.campaign_id == Campaign.id)\
             .filter(CampaignMemory.id == None)\
             .all()

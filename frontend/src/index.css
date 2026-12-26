@@ -23,19 +23,6 @@
 }
 
 @layer components {
-  .card {
-    @apply bg-roast-800 rounded-xl border border-roast-700 p-6;
-  }
-
-  .card-dark {
-    @apply bg-roast-900 rounded-xl border border-roast-700 p-6;
-  }
-
-  .btn-primary {
-    @apply bg-gilt text-roast-900 font-semibold px-4 py-2 rounded-lg
-           hover:bg-espresso-400 transition-colors duration-150 text-sm;
-  }
-
   .btn-gold {
     @apply bg-[#f5b82e] text-roast-900 font-semibold px-3 sm:px-4 py-2 rounded-lg text-[15px]
            hover:bg-[#ffc94d] active:scale-[0.98] transition disabled:opacity-40 disabled:pointer-events-none;
@@ -51,34 +38,6 @@
            hover:bg-roast-700 transition-colors duration-150 text-sm;
   }
 
-  .badge {
-    @apply inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium;
-  }
-
-  .badge-critical {
-    @apply badge bg-red-900/60 text-red-300 border border-red-800;
-  }
-
-  .badge-high {
-    @apply badge bg-orange-900/60 text-orange-300 border border-orange-800;
-  }
-
-  .badge-medium {
-    @apply badge bg-yellow-900/60 text-yellow-300 border border-yellow-800;
-  }
-
-  .badge-success {
-    @apply badge bg-emerald-900/60 text-emerald-300 border border-emerald-800;
-  }
-
-  .stat-label {
-    @apply text-xs font-medium text-latte;
-  }
-
-  .stat-value {
-    @apply text-2xl font-display font-semibold text-cream;
-  }
-
   .nav-item {
     @apply relative flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium
            text-latte hover:text-cream transition-colors duration-150;
@@ -90,13 +49,6 @@
            focus:ring-1 focus:ring-gilt transition-colors;
   }
 
-  .section-title {
-    @apply font-display text-xl font-semibold text-cream;
-  }
-
-  .rupee {
-    @apply font-display font-bold text-gilt;
-  }
 }
 
 @layer utilities {
@@ -110,18 +62,8 @@
   }
 }
 
-/* Pulse animation for live stats */
-@keyframes pulse-dot {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.4; }
-}
-
-.live-dot {
-  animation: pulse-dot 1.5s ease-in-out infinite;
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .live-dot, .animate-pulse, .animate-bounce {
+  .animate-pulse {
     animation: none;
   }
 }

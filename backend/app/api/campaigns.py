@@ -58,27 +58,27 @@ def list_campaigns(
         q = q.filter(Campaign.status == status)
     campaigns = q.order_by(desc(Campaign.created_at)).all()
 
+    # One grouped query instead of several per campaign
+    counts = {}
+    for campaign_id, message_status, n in db.query(
+        CampaignMessage.campaign_id, CampaignMessage.status, func.count()
+    ).group_by(CampaignMessage.campaign_id, CampaignMessage.status):
+        counts.setdefault(campaign_id, {})[message_status] = n
+    memories = {m.campaign_id: m for m in db.query(CampaignMemory).all()}
+
     result = []
     for c in campaigns:
-        # Aggregate message stats
-        total = db.query(CampaignMessage).filter(CampaignMessage.campaign_id == c.id).count()
-        sent = db.query(CampaignMessage).filter(
-            CampaignMessage.campaign_id == c.id,
-            CampaignMessage.status.in_([
-                MessageStatus.sent, MessageStatus.delivered, MessageStatus.opened,
-                MessageStatus.clicked, MessageStatus.purchased, MessageStatus.failed
-            ])
-        ).count()
-        opened = db.query(CampaignMessage).filter(
-            CampaignMessage.campaign_id == c.id,
-            CampaignMessage.status.in_([
-                MessageStatus.opened, MessageStatus.clicked, MessageStatus.purchased
-            ])
-        ).count()
-        purchased = db.query(CampaignMessage).filter(
-            CampaignMessage.campaign_id == c.id,
-            CampaignMessage.status == MessageStatus.purchased
-        ).count()
+        by_status = counts.get(c.id, {})
+
+        def count(*statuses):
+            return sum(by_status.get(s, 0) for s in statuses)
+
+        total = sum(by_status.values())
+        purchased = count(MessageStatus.purchased)
+        opened = count(MessageStatus.opened, MessageStatus.clicked) + purchased
+        delivered = count(MessageStatus.delivered) + opened
+        sent = total - count(MessageStatus.pending)
+        memory = memories.get(c.id)
 
         result.append({
             "id": c.id,
@@ -93,10 +93,17 @@ def list_campaigns(
             "stats": {
                 "total": total,
                 "sent": sent,
+                "delivered": delivered,
                 "opened": opened,
                 "purchased": purchased,
                 "open_rate": round(opened / sent, 2) if sent > 0 else 0,
-            }
+            },
+            # Results saved when the campaign finished. Older campaigns have only these.
+            "saved_results": {
+                "open_rate": memory.open_rate,
+                "conversion_rate": memory.conversion_rate,
+                "revenue_recovered": memory.revenue_recovered,
+            } if memory else None,
         })
 
     return result
@@ -157,6 +164,9 @@ def get_campaign(campaign_id: str, db: Session = Depends(get_db)):
         status_counts[s] = status_counts.get(s, 0) + 1
 
     memory = campaign.memory
+    sample = db.query(CampaignMessage, Customer.name).join(
+        Customer, Customer.id == CampaignMessage.customer_id
+    ).filter(CampaignMessage.campaign_id == campaign_id).order_by(desc(Customer.total_spend)).first()
 
     return {
         "id": campaign.id,
@@ -172,6 +182,11 @@ def get_campaign(campaign_id: str, db: Session = Depends(get_db)):
         "completed_at": campaign.completed_at,
         "created_at": campaign.created_at,
         "stats": status_counts,
+        "sample_message": {
+            "customer_name": sample[1],
+            "channel": sample[0].channel.value,
+            "text": sample[0].message_text,
+        } if sample else None,
         "memory": {
             "open_rate": memory.open_rate,
             "click_rate": memory.click_rate,

@@ -133,9 +133,7 @@ def get_customer(customer_id: str, db: Session = Depends(get_db)):
         for o in sorted(customer.orders, key=lambda x: x.purchased_at, reverse=True)
     ]
 
-    result = CustomerDetail.model_validate(customer)
-    result.orders = orders_data
-    return result
+    return CustomerDetail(**CustomerOut.model_validate(customer).model_dump(), orders=orders_data)
 
 
 @router.get("/{customer_id}/channel-profile")

@@ -1,155 +1,148 @@
-import { useState, useEffect } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { useEffect, useMemo, useState } from 'react'
+import { Link } from 'react-router-dom'
+import { Search } from 'lucide-react'
 import { getCampaigns } from '../lib/api'
-import { formatRupees, formatPercent } from '../lib/utils'
-import { ChevronRight, Plus } from 'lucide-react'
+import { formatDay, STATUS, TYPES } from '../lib/campaigns'
+import { formatPercent, formatRupeesFull, parseApiDate } from '../lib/utils'
 import ErrorState from '../components/ErrorState'
+import PageHeader from '../components/PageHeader'
 
-const STATUS_STYLES = {
-  draft: 'bg-roast-700 text-latte',
-  scheduled: 'bg-blue-900/50 text-blue-300',
-  live: 'bg-emerald-900/50 text-emerald-300',
-  completed: 'bg-roast-700 text-latte',
-}
+const TABS = [['all', 'All'], ['draft', 'Drafts'], ['scheduled', 'Scheduled'], ['live', 'Sending'], ['completed', 'Sent']]
 
 export default function Campaigns() {
-  const [campaigns, setCampaigns] = useState([])
-  const [loading, setLoading] = useState(true)
-  const navigate = useNavigate()
-
+  const [campaigns, setCampaigns] = useState(null)
   const [error, setError] = useState(false)
+  const [tab, setTab] = useState('all')
+  const [query, setQuery] = useState('')
 
   const load = () => {
-    setLoading(true)
     setError(false)
     getCampaigns()
       .then(r => setCampaigns(r.data || []))
       .catch(e => { console.error(e); setError(true) })
-      .finally(() => setLoading(false))
   }
-
   useEffect(load, [])
 
-  const liveCampaigns = campaigns.filter(c => c.status === 'live')
-  const scheduledCampaigns = campaigns.filter(c => c.status === 'scheduled')
-  const draftCampaigns = campaigns.filter(c => c.status === 'draft')
-  const completedCampaigns = campaigns.filter(c => c.status === 'completed')
+  // Keep numbers moving while something is being sent
+  const sending = campaigns?.some(c => c.status === 'live')
+  useEffect(() => {
+    if (!sending) return
+    const timer = setInterval(() => getCampaigns().then(r => setCampaigns(r.data)).catch(console.error), 5000)
+    return () => clearInterval(timer)
+  }, [sending])
+
+  const counts = useMemo(() => {
+    const n = { all: campaigns?.length || 0 }
+    campaigns?.forEach(c => { n[c.status] = (n[c.status] || 0) + 1 })
+    return n
+  }, [campaigns])
+  const shown = campaigns?.filter(c =>
+    (tab === 'all' || c.status === tab) && c.name.toLowerCase().includes(query.trim().toLowerCase()))
+  const recovered = campaigns?.reduce((sum, c) => sum + (c.saved_results?.revenue_recovered || 0), 0) || 0
 
   return (
-    <div className="flex-1 overflow-y-auto p-4 sm:p-8 scrollbar-thin">
-      <div className="flex items-center justify-between mb-6">
-        <div>
-          <h1 className="section-title mb-1">Campaigns</h1>
-          <p className="text-latte text-sm">{campaigns.length} total campaigns</p>
-        </div>
-        <button onClick={() => navigate('/campaigns/new')} className="btn-primary flex items-center gap-2">
-          <Plus size={14} />
-          New Campaign
-        </button>
-      </div>
+    <div className="flex-1 overflow-y-auto scrollbar-thin">
+      <div className="max-w-6xl mx-auto px-4 py-8 md:px-8 md:py-10">
+        <PageHeader
+          title="Campaigns"
+          action={<Link to="/campaigns/new" className="btn-gold">Plan a campaign</Link>}
+        >
+          {recovered > 0
+            ? <>Finished campaigns have brought back an estimated <span className="text-cream font-semibold">{formatRupeesFull(recovered)}</span>.</>
+            : 'Everything the agent has drafted and sent.'}
+        </PageHeader>
 
-      {liveCampaigns.length > 0 && (
-        <div className="mb-8">
-          <p className="text-xs text-latte font-medium mb-3 flex items-center gap-2">
-            <span className="w-2 h-2 rounded-full bg-emerald-400 live-dot" />
-            Live Now
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
+          <div role="group" aria-label="Filter by status" className="flex flex-wrap gap-1">
+            {TABS.filter(([id]) => id === 'all' || counts[id]).map(([id, label]) => (
+              <button
+                key={id}
+                onClick={() => setTab(id)}
+                aria-pressed={tab === id}
+                className={`px-3.5 py-2 rounded-lg text-[15px] transition-colors ${tab === id ? 'bg-cream text-roast-900 font-semibold' : 'text-latte hover:bg-roast-800'}`}
+              >
+                {label} <span className="tabular-nums opacity-75">{counts[id]}</span>
+              </button>
+            ))}
+          </div>
+          <div className="relative w-full sm:w-64">
+            <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-mocha" />
+            <input
+              type="search" aria-label="Search campaigns" placeholder="Search campaigns"
+              value={query} onChange={e => setQuery(e.target.value)} className="input w-full !pl-9 !text-[15px]"
+            />
+          </div>
+        </div>
+
+        {error && !campaigns ? (
+          <ErrorState message="Could not load campaigns. Check that the backend is running." onRetry={load} />
+        ) : !campaigns ? (
+          <div role="status" aria-label="Loading campaigns" className="space-y-px animate-pulse">
+            {Array(6).fill(0).map((_, i) => <div key={i} className="h-[76px] rounded-lg bg-roast-800" />)}
+          </div>
+        ) : shown.length === 0 ? (
+          <p className="rounded-2xl bg-roast-800 text-latte px-6 py-12 text-center">
+            {campaigns.length ? 'No campaigns match.' : 'No campaigns yet. Open an opportunity on the live map to start one.'}
           </p>
-          <div className="space-y-3">
-            {liveCampaigns.map(c => <CampaignRow key={c.id} campaign={c} />)}
-          </div>
-        </div>
-      )}
-
-      {error && <ErrorState message="Could not load campaigns. Check that the backend is running." onRetry={load} />}
-
-      {scheduledCampaigns.length > 0 && (
-        <div className="mb-8">
-          <p className="text-xs text-latte font-medium mb-3">Scheduled</p>
-          <div className="space-y-3">
-            {scheduledCampaigns.map(c => <CampaignRow key={c.id} campaign={c} />)}
-          </div>
-        </div>
-      )}
-
-      {draftCampaigns.length > 0 && (
-        <div className="mb-8">
-          <p className="text-xs text-latte font-medium mb-3">Drafts</p>
-          <div className="space-y-3">
-            {draftCampaigns.map(c => <CampaignRow key={c.id} campaign={c} />)}
-          </div>
-        </div>
-      )}
-
-      {!error && <div>
-        <p className="text-xs text-latte font-medium mb-3">Campaign history</p>
-        {loading ? (
-          <div className="space-y-3">
-            {Array(5).fill(0).map((_, i) => <div key={i} className="card h-20 animate-pulse bg-roast-700" />)}
-          </div>
-        ) : completedCampaigns.length === 0 ? (
-          <div className="card text-center py-12">
-            <p className="text-latte text-sm">No completed campaigns yet.</p>
-            <p className="text-mocha text-xs mt-1">Sent campaigns will appear here once they finish.</p>
-          </div>
         ) : (
-          <div className="space-y-3">
-            {completedCampaigns.map(c => <CampaignRow key={c.id} campaign={c} />)}
-          </div>
+          <ul className="border-t border-roast-700">
+            {shown.map(c => <CampaignRow key={c.id} campaign={c} />)}
+          </ul>
         )}
-      </div>}
+      </div>
     </div>
   )
 }
 
 function CampaignRow({ campaign: c }) {
+  const { stats, saved_results: saved } = c
+  const tracked = stats.sent > 0
+  const date = c.sent_at || c.created_at
   return (
-    <Link
-      to={`/campaigns/${c.id}`}
-      className="card hover:border-roast-500 transition-colors p-4 flex flex-wrap sm:flex-nowrap items-center gap-4"
-    >
-      <div className="flex-1 min-w-[200px]">
-        <div className="flex items-center gap-3 mb-1">
-          <p className="font-medium text-cream text-sm truncate">{c.name}</p>
-          <span className={`badge border-0 text-xs ${STATUS_STYLES[c.status] || 'bg-roast-700 text-latte'}`}>
-            {c.status}
-          </span>
+    <li className="border-b border-roast-700">
+      <Link
+        to={`/campaigns/${c.id}`}
+        className="grid grid-cols-2 md:grid-cols-[minmax(0,1.5fr)_minmax(0,1.3fr)_130px] items-center gap-x-6 gap-y-3 py-4 md:px-3 md:-mx-3 rounded-lg hover:bg-roast-800 transition-colors"
+      >
+        <div className="col-span-2 md:col-span-1 min-w-0">
+          <p className="font-display text-xl text-cream truncate">{c.name}</p>
+          <p className="text-latte text-[15px]">
+            {TYPES[c.opportunity_type] || c.opportunity_type}, {c.total_customers} customers, {date && formatDay(parseApiDate(date))}
+          </p>
         </div>
-        <p className="text-xs text-latte">
-          {c.total_customers} customers · {c.opportunity_type} · {c.created_at ? new Date(c.created_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }) : ''}
+        {tracked ? (
+          <div className="col-span-2 md:col-span-1">
+            <div className="relative h-2.5 rounded-full bg-roast-700 overflow-hidden" aria-hidden="true">
+              <Bar share={stats.delivered / stats.total} className="bg-roast-400" />
+              <Bar share={stats.opened / stats.total} className="bg-cream" />
+              <Bar share={stats.purchased / stats.total} className="bg-[#ffc53d]" />
+            </div>
+            <p className="mt-1.5 text-sm text-latte">
+              {stats.delivered} delivered, {stats.opened} opened, <span className="text-[#ffc53d] font-semibold">{stats.purchased} ordered</span>
+            </p>
+          </div>
+        ) : (
+          <p className="text-[15px] text-latte">
+            {saved
+              ? `${formatPercent(saved.open_rate)} opened, ${formatPercent(saved.conversion_rate)} converted`
+              : 'Waiting for your approval'}
+          </p>
+        )}
+        <p className="md:text-right text-[15px]">
+          {c.status !== 'completed' ? (
+            <span className="font-semibold text-cream">{STATUS[c.status]}</span>
+          ) : saved ? (
+            <>
+              <span className="block font-display text-xl text-cream leading-tight">{formatRupeesFull(saved.revenue_recovered)}</span>
+              <span className="text-sm text-latte">est. recovered</span>
+            </>
+          ) : <span className="text-latte">Sent</span>}
         </p>
-      </div>
-
-      {c.stats && c.status === 'completed' && (
-        <div className="flex items-center gap-6 text-right text-xs">
-          <div>
-            <p className="stat-label">Open</p>
-            <p className="text-sm font-medium text-cream">{formatPercent(c.stats.open_rate || 0)}</p>
-          </div>
-          <div>
-            <p className="stat-label">Purchased</p>
-            <p className="text-sm font-medium text-emerald-400">{c.stats.purchased || 0}</p>
-          </div>
-          <div>
-            <p className="stat-label">Est. revenue</p>
-            <p className="text-sm font-bold text-gilt">{formatRupees(c.estimated_revenue || 0)}</p>
-          </div>
-        </div>
-      )}
-
-      {c.status === 'live' && c.stats && (
-        <div className="flex items-center gap-6 text-right text-xs">
-          <div>
-            <p className="stat-label">Sent</p>
-            <p className="text-sm font-medium text-cream">{c.stats.sent || 0}</p>
-          </div>
-          <div>
-            <p className="stat-label">Opened</p>
-            <p className="text-sm font-medium text-blue-400">{c.stats.opened || 0}</p>
-          </div>
-        </div>
-      )}
-
-      <ChevronRight size={16} className="text-mocha flex-shrink-0 hidden sm:block" />
-    </Link>
+      </Link>
+    </li>
   )
 }
+
+const Bar = ({ share, className }) => (
+  <span className={`absolute inset-0 rounded-full origin-left transition-transform duration-500 ${className}`} style={{ transform: `scaleX(${share || 0})` }} />
+)

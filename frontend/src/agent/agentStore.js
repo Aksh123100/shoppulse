@@ -201,6 +201,7 @@ export function results(activity) {
     delivered: is('delivered', 'opened', 'clicked', 'purchased'),
     failed: is('failed'),
     opened: is('opened', 'clicked', 'purchased'),
+    clicked: is('clicked', 'purchased'),
     replies: activity.replies.length - declined,
     declined,
     orders: is('purchased'),

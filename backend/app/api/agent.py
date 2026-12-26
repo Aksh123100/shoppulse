@@ -18,6 +18,7 @@ from openai import OpenAI
 from dotenv import load_dotenv
 
 from app.core.database import get_db
+from app.services.agent_steps import StreamedTurn, event, friendly_error, run_calls
 from app.services.campaign_drafter import draft_events
 from app.services.opportunities import filter_customers, get_definition
 from app.models.models import (
@@ -527,7 +528,8 @@ def run_tool(tool_name: str, tool_input: dict, db: Session) -> str:
 # - append {"role": "tool", "content": result, "tool_call_id": id}
 # ─────────────────────────────────────────────
 
-def run_react_loop(messages: list, db: Session, max_iterations: int = 10) -> str:
+def react_events(messages: list, db: Session, max_iterations: int = 10):
+    """Run the agent, yielding each step as it happens: step, text, campaign, then reply or error."""
     system_prompt = """You are ShopPulse's AI marketing agent for Brew & Co., a coffee chain CRM.
 
 Your job: help the marketer reach the right customers with the right message at the right time.
@@ -562,49 +564,54 @@ Tone: direct, data-driven, brief."""
             role = "assistant" if msg["role"] == "assistant" else "user"
             openai_messages.append({"role": role, "content": msg["content"]})
 
-    iteration = 0
-    while iteration < max_iterations:
-        iteration += 1
-
-        try:
-            response = client.chat.completions.create(
+    try:
+        for turn_number in range(max_iterations):
+            think_id = f"think-{turn_number}"
+            label = "Reading your request" if turn_number == 0 else "Reading the results"
+            yield event("step", id=think_id, status="running", label=label)
+            turn = StreamedTurn(client.chat.completions.create(
                 model=GROQ_MODEL,
                 messages=openai_messages,
                 tools=TOOLS,
                 tool_choice="auto",
                 max_tokens=2048,
                 temperature=0.2,
-            )
-        except Exception as e:
-            err = str(e)
-            if "413" in err or "rate_limit" in err.lower() or "tokens" in err.lower():
-                return "I hit a token limit on this request. Try a shorter question or ask about a smaller segment."
-            return f"AI service error: {err[:200]}"
+                stream=True,
+            ))
+            started = False
+            for text in turn:
+                if not started:
+                    started = True
+                    yield event("step", id=think_id, status="done", label=label)
+                yield event("text", text=text)
+            if not started:
+                yield event("step", id=think_id, status="done", label=label)
 
-        response_message = response.choices[0].message
+            if not turn.calls:
+                yield event("reply", text=turn.text or "I have nothing to add. What would you like to do next?")
+                return
 
-        # No tool calls → model gave final answer
-        if not response_message.tool_calls:
-            return response_message.content or "Analysis complete."
+            # Text written before a tool call is thinking aloud, not the answer
+            if started:
+                yield event("clear_text")
+            for step, name, result in run_calls(turn, TOOL_MAP, run_tool, db, openai_messages):
+                yield step
+                if name == "create_campaign" and result and not result.get("error"):
+                    yield event("campaign", id=result["campaign_id"], name=result["name"],
+                                count=result["segment_size"])
+        yield event("error", message="The agent ran out of steps. Try a simpler request.")
+    except Exception as exc:
+        print(f"[Agent] {exc}")
+        yield event("error", message=friendly_error(exc))
 
-        # Add model's response (with tool calls) to history
-        openai_messages.append(response_message)
 
-        # Execute each tool call and add results
-        for tool_call in response_message.tool_calls:
-            tool_name  = tool_call.function.name
-            tool_input = json.loads(tool_call.function.arguments)
-            result_str = run_tool(tool_name, tool_input, db)
-            result_str = result_str[:1500]  # guard against Groq 8k TPM limit
-
-            # Add tool result — OpenAI format
-            openai_messages.append({
-                "role": "tool",
-                "tool_call_id": tool_call.id,  # must match the tool_call's id
-                "content": result_str,
-            })
-
-    return "Analysis complete. What would you like to do next?"
+def run_react_loop(messages: list, db: Session, max_iterations: int = 10) -> str:
+    """Run the agent and return only its final answer."""
+    for item in react_events(messages, db, max_iterations):
+        if item["type"] == "reply":
+            return item["text"]
+        if item["type"] == "error":
+            return item["message"]
 
 
 # ─────────────────────────────────────────────
@@ -682,16 +689,15 @@ async def create_campaign_from_chat(req: CreateCampaignRequest, db: Session = De
     return result
 
 
-@router.post("/draft")
-def draft_campaign(req: DraftRequest):
-    """Draft a campaign for an opportunity, streaming each step as one JSON object per line."""
+def stream_lines(events):
+    """Send events to the browser as they happen, one JSON object per line."""
     from app.core.database import SessionLocal
 
     def lines():
         db = SessionLocal()
         try:
-            for event in draft_events(req.opportunity_id, db, client, GROQ_MODEL, TOOLS, run_tool):
-                yield json.dumps(event, default=str) + "\n"
+            for item in events(db):
+                yield json.dumps(item, default=str) + "\n"
         finally:
             db.close()
 
@@ -700,6 +706,26 @@ def draft_campaign(req: DraftRequest):
         media_type="application/x-ndjson",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+@router.post("/draft")
+def draft_campaign(req: DraftRequest):
+    """Draft a campaign for an opportunity, streaming each step."""
+    return stream_lines(lambda db: draft_events(req.opportunity_id, db, client, GROQ_MODEL, TOOLS, run_tool))
+
+
+@router.post("/chat/stream")
+def agent_chat_stream(req: ChatRequest):
+    """Same agent as /chat, streaming each step and the answer as it is written."""
+    messages = (list(req.conversation_history) + [{"role": "user", "content": req.message}])[-6:]
+
+    def events(db):
+        for item in react_events(messages, db):
+            yield item
+            if item["type"] == "reply":
+                yield event("history", messages=messages + [{"role": "assistant", "content": item["text"]}])
+
+    return stream_lines(events)
 
 
 @router.post("/approve")

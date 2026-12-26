@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { getCustomerMap, getOpportunities } from '../lib/api'
 import { markIntroPlayed, shouldPlayIntro } from '../lib/intro'
+import useMediaQuery from '../lib/useMediaQuery'
 import { daysSince, formatRupeesFull } from '../lib/utils'
 import { activityByCustomer, jobFor, resumePolling, useAgent } from '../agent/agentStore'
 import AgentPanel from '../agent/AgentPanel'
@@ -14,17 +15,6 @@ import StakeGlass from '../components/StakeGlass'
 const REFRESH_MS = 60000 // matches how often the backend scans
 const PHONE_QUERY = '(max-width: 767px)'
 const NOTHING = new Map()
-
-function useMediaQuery(query) {
-  const [matches, setMatches] = useState(() => window.matchMedia(query).matches)
-  useEffect(() => {
-    const list = window.matchMedia(query)
-    const onChange = () => setMatches(list.matches)
-    list.addEventListener('change', onChange)
-    return () => list.removeEventListener('change', onChange)
-  }, [query])
-  return matches
-}
 
 function useSize() {
   const [size, setSize] = useState({ width: 0, height: 0 })

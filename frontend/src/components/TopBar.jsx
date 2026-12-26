@@ -2,12 +2,14 @@ import { useEffect, useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import { AnimatePresence, motion } from 'motion/react'
 import { BarChart3, Menu, MessageSquare, Send, Users, X, Zap } from 'lucide-react'
+import { DEMO } from '../lib/api'
 import { QUICK, STANDARD } from '../lib/motion'
+import { refreshPendingReplies, usePendingReplies } from '../lib/pendingReplies'
 
 const navItems = [
   { to: '/', icon: Zap, label: 'Live map' },
   { to: '/campaigns', icon: BarChart3, label: 'Campaigns' },
-  { to: '/campaigns/new', icon: Send, label: 'New campaign' },
+  { to: '/campaigns/new', icon: Send, label: 'Plan' },
   { to: '/customers', icon: Users, label: 'Customers' },
   { to: '/replies', icon: MessageSquare, label: 'Replies' },
 ]
@@ -22,7 +24,10 @@ export default function TopBar() {
   const { pathname } = useLocation()
   const [open, setOpen] = useState(false)
 
-  useEffect(() => { setOpen(false) }, [pathname])
+  useEffect(() => {
+    setOpen(false)
+    refreshPendingReplies()
+  }, [pathname])
 
   useEffect(() => {
     if (!open) return
@@ -36,6 +41,7 @@ export default function TopBar() {
       <div className="flex items-center justify-between gap-6 px-4 md:px-8 h-14">
         <Brand />
         <NavLinks pathname={pathname} markerId="nav-desktop" className="hidden md:flex gap-1 mr-auto" />
+        {DEMO && <p className="text-sm text-latte text-right leading-tight ml-auto"><span className="md:hidden">Sample data</span><span className="hidden md:inline">Preview with sample data.<br className="lg:hidden" /> Nothing is sent.</span></p>}
         <button
           onClick={() => setOpen(o => !o)}
           aria-expanded={open}
@@ -78,6 +84,7 @@ function Brand() {
 
 function NavLinks({ pathname, markerId, className, onNavigate }) {
   const active = activePath(pathname)
+  const pending = usePendingReplies()
   return (
     <nav aria-label="Main" className={className}>
       {navItems.map(({ to, icon: Icon, label }) => {
@@ -99,6 +106,11 @@ function NavLinks({ pathname, markerId, className, onNavigate }) {
             )}
             <Icon size={16} className="relative" />
             <span className="relative">{label}</span>
+            {to === '/replies' && pending > 0 && (
+              <span className="relative -ml-1 min-w-5 px-1.5 rounded-full bg-cream text-roast-900 text-xs font-bold text-center leading-5">
+                {pending}<span className="sr-only"> waiting</span>
+              </span>
+            )}
           </Link>
         )
       })}

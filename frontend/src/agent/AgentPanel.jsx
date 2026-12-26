@@ -212,6 +212,9 @@ function OpenOpportunity({ opp, job, editing, flat, typing }) {
           <Actions opp={opp} job={job} tone="cream" typing={typing} onEdit={() => setEditing(true)} />
         )}
       </article>
+      {job.status !== 'sent' && job.status !== 'approving' && (
+        <Link to="/campaigns/new" state={{ opportunity: opp }} className="btn-ghost block w-fit mx-auto mt-2">Talk it through with the agent</Link>
+      )}
     </motion.div>
   )
 }

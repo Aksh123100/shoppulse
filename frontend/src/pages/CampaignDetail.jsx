@@ -1,63 +1,60 @@
-import { useState, useEffect, useCallback } from 'react'
-import { useParams, useNavigate } from 'react-router-dom'
-import { getCampaign, getCampaignLive, sendCampaign } from '../lib/api'
-import { formatRupees, formatPercent, parseApiDate } from '../lib/utils'
-import { useToast } from '../components/Toast'
+import { useCallback, useEffect, useState } from 'react'
+import { Link, useParams } from 'react-router-dom'
+import { ArrowLeft } from 'lucide-react'
+import { getCampaign, getCampaignActivity, sendCampaign } from '../lib/api'
+import { describeSegment, formatDay, segmentColor, STATUS } from '../lib/campaigns'
+import { formatPercent, formatRupeesFull, parseApiDate } from '../lib/utils'
+import { GOLD } from '../lib/stages'
+import useMediaQuery from '../lib/useMediaQuery'
+import { results } from '../agent/agentStore'
+import Phone from '../agent/Phone'
+import BeanRow, { beanScale } from '../components/BeanRow'
+import CountUp from '../components/CountUp'
 import ErrorState from '../components/ErrorState'
-import {
-  ArrowLeft, TrendingUp, CheckCircle, XCircle, Eye,
-  MousePointer, ShoppingBag, Zap, Clock, Check, X, Lightbulb
-} from 'lucide-react'
+import { useToast } from '../components/Toast'
 
-const SETTLE_MS = 5 * 60 * 1000
+// The backend marks a campaign completed once every message is out, but opens, orders and
+// replies keep arriving after that, so keep checking for a while.
+const SETTLE_MS = 6 * 60 * 1000
 
 export default function CampaignDetail() {
   const { id } = useParams()
-  const navigate = useNavigate()
   const [campaign, setCampaign] = useState(null)
-  const [live, setLive] = useState(null)
-  const [loading, setLoading] = useState(true)
+  const [activity, setActivity] = useState(null)
   const [sending, setSending] = useState(false)
   const [error, setError] = useState(null)
   const toast = useToast()
-  const status = campaign?.status
-  const sentAt = campaign?.sent_at
 
   const load = useCallback(async () => {
-    const [campaignRes, liveRes] = await Promise.all([getCampaign(id), getCampaignLive(id)])
-    setCampaign(campaignRes.data)
-    setLive(liveRes.data)
+    const [c, a] = await Promise.all([getCampaign(id), getCampaignActivity(id)])
+    setCampaign(c.data)
+    setActivity(a.data)
   }, [id])
 
   const loadFirst = useCallback(() => {
-    setLoading(true)
     setError(null)
-    load()
-      .catch(e => setError(e.response?.status === 404
-        ? { message: 'This campaign does not exist. It may have been deleted.' }
-        : { message: 'Could not load this campaign. Check that the backend is running.', canRetry: true }))
-      .finally(() => setLoading(false))
+    load().catch(e => setError(e.response?.status === 404
+      ? { message: 'This campaign does not exist. It may have been deleted.' }
+      : { message: 'Could not load this campaign. Check that the backend is running.', canRetry: true }))
   }, [load])
+  useEffect(() => { setCampaign(null); loadFirst() }, [loadFirst])
 
-  useEffect(() => { loadFirst() }, [loadFirst])
-
+  const status = campaign?.status
+  const sentAt = campaign?.sent_at
   useEffect(() => {
-    // The backend marks a campaign completed once every message is out, but opens,
-    // clicks and purchases keep arriving after that. Keep polling for a while.
-    const isSettling = () => sentAt && Date.now() - parseApiDate(sentAt).getTime() < SETTLE_MS
-    if (status !== 'live' && !isSettling()) return
+    const settling = () => sentAt && Date.now() - parseApiDate(sentAt).getTime() < SETTLE_MS
+    if (status !== 'live' && !settling()) return
     const timer = setInterval(() => {
-      if (status !== 'live' && !isSettling()) clearInterval(timer)
+      if (status !== 'live' && !settling()) clearInterval(timer)
       else load().catch(console.error)
-    }, 5000)
+    }, 3000)
     return () => clearInterval(timer)
   }, [status, sentAt, load])
 
-  const handleSend = async () => {
+  const send = async () => {
     setSending(true)
     try {
       await sendCampaign(id)
-      toast('Campaign is sending')
       await load()
     } catch (e) {
       console.error(e)
@@ -66,219 +63,154 @@ export default function CampaignDetail() {
     setSending(false)
   }
 
-  if (loading) {
-    return (
-      <div className="flex-1 p-8">
-        <div className="space-y-4">
-          {Array(3).fill(0).map((_, i) => (
-            <div key={i} className="card h-24 animate-pulse bg-roast-700" />
-          ))}
-        </div>
-      </div>
+  const back = (
+    <Link to="/campaigns" className="btn-ghost !px-2 -ml-2 inline-flex items-center gap-2 mb-4">
+      <ArrowLeft size={16} /> All campaigns
+    </Link>
+  )
+  const page = (children) => (
+    <div className="flex-1 overflow-y-auto scrollbar-thin">
+      <div className="max-w-6xl mx-auto px-4 py-6 md:px-8">{back}{children}</div>
+    </div>
+  )
+
+  if (error) return page(<ErrorState message={error.message} onRetry={error.canRetry ? loadFirst : undefined} />)
+  if (!campaign) {
+    return page(
+      <div role="status" aria-label="Loading campaign" className="animate-pulse">
+        <div className="h-14 w-96 max-w-full rounded-lg bg-roast-800 mb-10" />
+        <div className="h-96 rounded-2xl bg-roast-800" />
+      </div>,
     )
   }
 
-  if (error) {
-    return (
-      <div className="flex-1 p-4 sm:p-8">
-        <ErrorState message={error.message} onRetry={error.canRetry ? loadFirst : undefined} />
-        <button onClick={() => navigate('/campaigns')} className="btn-ghost mt-4">Back to campaigns</button>
-      </div>
-    )
-  }
-
-  const isLive = campaign.status === 'live'
-  const isCompleted = campaign.status === 'completed'
-  const isDraft = campaign.status === 'draft'
-  const isScheduled = campaign.status === 'scheduled'
-
-  return (
-    <div className="flex-1 overflow-y-auto p-4 sm:p-8 scrollbar-thin">
-      {/* Header */}
-      <div className="flex flex-wrap items-center gap-4 mb-6">
-        <button onClick={() => navigate('/campaigns')} aria-label="Back to campaigns" className="btn-ghost p-2">
-          <ArrowLeft size={16} />
-        </button>
-        <div className="flex-1">
-          <div className="flex items-center gap-3">
-            <h1 className="section-title">{campaign.name}</h1>
-            {isLive && (
-              <span className="badge bg-emerald-900/50 text-emerald-300 border-emerald-800 flex items-center gap-1">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 live-dot" />
-                Live
-              </span>
-            )}
-            {isCompleted && <span className="badge bg-roast-700 text-latte">Completed</span>}
-            {isDraft && <span className="badge bg-blue-900/50 text-blue-300 border-blue-800">Draft</span>}
-            {isScheduled && <span className="badge bg-blue-900/50 text-blue-300 border-blue-800">Scheduled</span>}
-          </div>
-          <p className="text-xs text-latte mt-0.5">
-            {campaign.total_customers} customers · {campaign.opportunity_type} · Est. {formatRupees(campaign.estimated_revenue || 0)}
+  const waiting = status === 'draft' || status === 'scheduled'
+  const sample = campaign.sample_message
+  const r = results(activity)
+  return page(
+    <>
+      <header className="flex flex-wrap items-end justify-between gap-5 mb-10">
+        <div>
+          <h1 className="font-display text-4xl md:text-6xl leading-none tracking-[-0.01em] text-balance">{campaign.name}</h1>
+          <p className="mt-3 text-lg text-latte">
+            {STATUS[status]}{!waiting && sentAt && ` ${formatDay(parseApiDate(sentAt))}`}. {describeSegment(campaign.segment_criteria)}.
           </p>
         </div>
-
-        {/* Send button for draft campaigns */}
-        {(isDraft || isScheduled) && (
-          <button
-            onClick={handleSend}
-            disabled={sending}
-            className="btn-primary flex items-center gap-2 disabled:opacity-50"
-          >
-            <Zap size={14} />
-            {sending ? 'Sending…' : 'Send Campaign'}
+        {waiting && (
+          <button onClick={send} disabled={sending} className="btn-gold !px-6 !py-3 !text-base">
+            {sending ? 'Sending' : `Approve and send to ${campaign.total_customers}`}
           </button>
         )}
-      </div>
+      </header>
 
-      {/* Live stats */}
-      {live && (
-        <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-7 gap-3 mb-6">
-          <StatCard
-            icon={<Clock size={14} />}
-            label="Pending"
-            value={live.pending}
-            color="text-latte"
-          />
-          <StatCard
-            icon={<TrendingUp size={14} />}
-            label="Sent"
-            value={live.sent}
-            color="text-cream"
-          />
-          <StatCard
-            icon={<CheckCircle size={14} />}
-            label="Delivered"
-            value={live.delivered}
-            color="text-blue-400"
-            sub={live.sent > 0 ? formatPercent(live.delivery_rate) : null}
-          />
-          <StatCard
-            icon={<XCircle size={14} />}
-            label="Failed"
-            value={live.failed}
-            color="text-red-400"
-          />
-          <StatCard
-            icon={<Eye size={14} />}
-            label="Opened"
-            value={live.opened}
-            color="text-purple-400"
-            sub={live.delivered > 0 ? formatPercent(live.open_rate) : null}
-          />
-          <StatCard
-            icon={<MousePointer size={14} />}
-            label="Clicked"
-            value={live.clicked}
-            color="text-yellow-400"
-            sub={live.opened > 0 ? formatPercent(live.click_rate) : null}
-          />
-          <StatCard
-            icon={<ShoppingBag size={14} />}
-            label="Purchased"
-            value={live.purchased}
-            color="text-emerald-400"
-            sub={live.clicked > 0 ? formatPercent(live.conversion_rate) : null}
-          />
-        </div>
-      )}
-
-      {/* Live polling indicator */}
-      {isLive && (
-        <div className="flex items-center gap-2 mb-6 text-xs text-mocha">
-          <Clock size={11} />
-          <span>Stats refresh every 5 seconds</span>
-          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 live-dot" />
-        </div>
-      )}
-
-      {/* AI Reasoning */}
-      {campaign.ai_reasoning && (
-        <div className="card mb-6">
-          <p className="text-xs text-latte font-medium mb-2">AI Reasoning</p>
-          <p className="text-sm text-roast-200 leading-relaxed">{campaign.ai_reasoning}</p>
-        </div>
-      )}
-
-      {/* Segment criteria */}
-      {campaign.segment_criteria && Object.keys(campaign.segment_criteria).length > 0 && (
-        <div className="card mb-6">
-          <p className="text-xs text-latte font-medium mb-3">Segment Criteria</p>
-          <div className="flex flex-wrap gap-2">
-            {Object.entries(campaign.segment_criteria).map(([k, v]) => (
-              <span key={k} className="px-3 py-1 bg-roast-900 border border-roast-600 rounded-full text-xs text-latte">
-                <span className="text-mocha">{k.replace(/_/g, ' ')}: </span>
-                <span className="text-cream">{String(v)}</span>
-              </span>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* Campaign Autopsy (completed) */}
-      {isCompleted && campaign.memory && (
-        <div className="card">
-          <p className="text-xs text-latte font-medium mb-4">Campaign Autopsy</p>
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
-            <div>
-              <p className="stat-label">Open Rate</p>
-              <p className="text-2xl font-display font-bold text-cream">
-                {formatPercent(campaign.memory.open_rate)}
-              </p>
-            </div>
-            <div>
-              <p className="stat-label">Click Rate</p>
-              <p className="text-2xl font-display font-bold text-cream">
-                {formatPercent(campaign.memory.click_rate)}
-              </p>
-            </div>
-            <div>
-              <p className="stat-label">Conversion</p>
-              <p className="text-2xl font-display font-bold text-cream">
-                {formatPercent(campaign.memory.conversion_rate)}
-              </p>
-            </div>
-            <div>
-              <p className="stat-label">Revenue Recovered</p>
-              <p className="text-2xl font-display font-bold text-gilt">
-                {formatRupees(campaign.memory.revenue_recovered)}
-              </p>
-            </div>
-          </div>
-
-          {campaign.memory.learnings && (
-            <div className="space-y-3">
-              <LearningRow icon={Check} label="What worked" text={campaign.memory.learnings.what_worked} />
-              <LearningRow icon={X} label="What didn't" text={campaign.memory.learnings.what_didnt} />
-              <LearningRow icon={Lightbulb} label="Next time" text={campaign.memory.learnings.next_time} />
-            </div>
+      <div className={`grid gap-10 ${sample ? 'lg:grid-cols-[minmax(0,1fr)_260px]' : ''}`}>
+        <div className="space-y-12 min-w-0">
+          {r.total > 0 ? (
+            <Funnel r={r} color={segmentColor(campaign.segment_criteria)} waiting={waiting} />
+          ) : campaign.memory ? (
+            <SavedResults memory={campaign.memory} />
+          ) : (
+            <p className="text-latte">There are no message records for this campaign.</p>
           )}
+          <Notes campaign={campaign} showRevenue={r.total > 0} />
         </div>
-      )}
-    </div>
+        {sample && (
+          <div className="justify-self-center lg:justify-self-end">
+            <Phone
+              size={{ width: 260, height: 460 }}
+              message={sample.text}
+              replies={activity?.replies.slice(-3)}
+              more={activity?.replies.length ? `${activity.replies.length} ${activity.replies.length === 1 ? 'reply' : 'replies'} so far` : `As ${sample.customer_name.split(' ')[0]} sees it`}
+            />
+          </div>
+        )}
+      </div>
+    </>,
   )
 }
 
-function StatCard({ icon, label, value, color, sub }) {
+function Funnel({ r, color, waiting }) {
+  const narrow = useMediaQuery('(max-width: 767px)')
+  const scale = beanScale(r.total)
+  const rate = (n, of, what) => (of > 0 ? `${formatPercent(n / of)} of ${what}` : ' ')
+  const rows = waiting
+    ? [{ label: 'waiting to be sent', n: r.waiting, color }]
+    : [
+        { label: 'delivered', n: r.delivered, note: rate(r.delivered, r.sent, 'sent'), color },
+        { label: 'opened', n: r.opened, note: rate(r.opened, r.delivered, 'delivered'), color },
+        { label: 'tapped the link', n: r.clicked, note: rate(r.clicked, r.opened, 'opened'), color },
+        { label: r.orders === 1 ? 'order' : 'orders', n: r.orders, note: rate(r.orders, r.clicked, 'tapped'), color: GOLD },
+      ]
   return (
-    <div className="card p-4">
-      <div className={`flex items-center gap-1.5 mb-2 ${color}`}>
-        {icon}
-        <p className="stat-label" style={{ color: 'inherit', opacity: 0.8 }}>{label}</p>
-      </div>
-      <p className={`text-2xl font-display font-bold ${color}`}>{value ?? '—'}</p>
-      {sub && <p className="text-xs text-latte mt-0.5">{sub}</p>}
-    </div>
+    <section aria-label="Results">
+      <ol className="space-y-7">
+        {rows.map(row => (
+          <li key={row.label} className="grid md:grid-cols-[190px_minmax(0,1fr)] gap-x-6 gap-y-2 items-start">
+            <p className="leading-none">
+              <span className="font-display text-5xl" style={{ color: row.color }}><CountUp value={row.n} intro={false} /></span>
+              <span className="ml-2.5 md:ml-0 md:block md:mt-1.5 text-[17px] text-cream">{row.label}</span>
+              <span className="ml-2.5 md:ml-0 md:block md:mt-1 text-sm text-latte">{row.note}</span>
+            </p>
+            {row.n > 0 && <div className="md:pt-1.5"><BeanRow count={row.n} scale={scale} color={row.color} columns={narrow ? 26 : 38} /></div>}
+          </li>
+        ))}
+      </ol>
+      <p className="mt-6 text-latte text-[15px]">
+        {scale === 1 ? 'Each bean is one customer.' : `Each bean is ${scale} customers.`}
+        {r.failed > 0 && ` ${r.failed} could not be delivered.`}
+        {r.waiting > 0 && !waiting && ` ${r.waiting} still to send.`}
+        {r.declined > 0 && ` ${r.declined} asked to stop or complained.`}
+      </p>
+    </section>
   )
 }
 
-function LearningRow({ icon: Icon, label, text }) {
+function SavedResults({ memory }) {
   return (
-    <div className="flex gap-3 p-3 bg-roast-900/60 rounded-lg">
-      <Icon size={15} className="text-gilt mt-0.5 flex-shrink-0" />
-      <div>
-        <p className="text-xs font-medium text-latte mb-0.5">{label}</p>
-        <p className="text-sm text-roast-200">{text}</p>
-      </div>
-    </div>
+    <section aria-label="Results">
+      <dl className="flex flex-wrap gap-x-12 gap-y-6">
+        {[['opened', formatPercent(memory.open_rate)], ['tapped the link', formatPercent(memory.click_rate)], ['converted', formatPercent(memory.conversion_rate)]].map(([label, value]) => (
+          <div key={label} className="flex flex-col-reverse">
+            <dt className="text-[17px] mt-1">{label}</dt>
+            <dd className="font-display text-6xl leading-none">{value}</dd>
+          </div>
+        ))}
+        <div className="flex flex-col-reverse">
+          <dt className="text-[17px] mt-1">est. recovered</dt>
+          <dd className="font-display text-6xl leading-none text-[#ffc53d]">{formatRupeesFull(memory.revenue_recovered)}</dd>
+        </div>
+      </dl>
+      <p className="mt-6 text-latte text-[15px]">Only totals were kept for this campaign, so there is no customer-by-customer view.</p>
+    </section>
+  )
+}
+
+function Notes({ campaign, showRevenue }) {
+  const learned = campaign.memory?.learnings || {}
+  const notes = [
+    ['Why this campaign', campaign.ai_reasoning],
+    ['Needs attention', learned.anomaly_alert],
+    ['What worked', learned.what_worked],
+    ["What didn't", learned.what_didnt],
+    ['Next time', learned.next_time],
+  ].filter(([, text]) => text)
+  if (!notes.length && !showRevenue) return null
+  return (
+    <section aria-label="Notes" className="border-t border-roast-700 pt-7">
+      <dl className="grid sm:grid-cols-2 gap-x-10 gap-y-6">
+        {notes.map(([label, text]) => (
+          <div key={label}>
+            <dt className="font-display text-xl">{label}</dt>
+            <dd className="text-latte mt-1 max-w-prose leading-relaxed">{text}</dd>
+          </div>
+        ))}
+        {showRevenue && (
+          <div>
+            <dt className="font-display text-xl">Amount at stake</dt>
+            <dd className="text-latte mt-1">{formatRupeesFull(campaign.estimated_revenue || 0)}, estimated when the campaign was planned.</dd>
+          </div>
+        )}
+      </dl>
+    </section>
   )
 }

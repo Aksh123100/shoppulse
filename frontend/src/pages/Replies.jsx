@@ -1,179 +1,136 @@
-import { useState, useEffect } from 'react'
+import { useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
+import { AnimatePresence, motion } from 'motion/react'
+import { ArrowLeft } from 'lucide-react'
 import { getFlaggedReplies, respondToReply } from '../lib/api'
-import { parseApiDate } from '../lib/utils'
-import { useToast } from '../components/Toast'
+import { setPendingReplies } from '../lib/pendingReplies'
+import { STAGES } from '../lib/stages'
+import { STANDARD } from '../lib/motion'
+import { formatRupeesFull, timeAgo } from '../lib/utils'
+import { Bubble } from '../agent/Phone'
 import ErrorState from '../components/ErrorState'
-import { MessageSquare, Check, ChevronDown, ChevronUp, AlertTriangle } from 'lucide-react'
+import PageHeader from '../components/PageHeader'
+import { useToast } from '../components/Toast'
+
+const KIND = { sensitive: 'Complaint', unsubscribe: 'Wants to stop', simple: 'Question' }
 
 export default function Replies() {
-  const [replies, setReplies] = useState([])
-  const [loading, setLoading] = useState(true)
-  const [expandedId, setExpandedId] = useState(null)
-  const [responseTexts, setResponseTexts] = useState({})
-  const [responding, setResponding] = useState({})
-  const [done, setDone] = useState({})
-
+  const [replies, setReplies] = useState(null)
   const [error, setError] = useState(false)
+  const [openId, setOpenId] = useState(null)
+  const [drafts, setDrafts] = useState({})
+  const [saving, setSaving] = useState(false)
   const toast = useToast()
 
   const load = () => {
-    setLoading(true)
     setError(false)
     getFlaggedReplies()
-      .then(r => setReplies(r.data || []))
+      .then(r => { setReplies(r.data); setPendingReplies(r.data.length) })
       .catch(e => { console.error(e); setError(true) })
-      .finally(() => setLoading(false))
   }
-
   useEffect(load, [])
 
-  const handleToggle = (id) => {
-    setExpandedId(prev => prev === id ? null : id)
-    // Set default response if empty
-    if (!responseTexts[id]) {
-      setResponseTexts(t => ({
-        ...t,
-        [id]: 'We apologise for any inconvenience. Your feedback has been noted and you have been removed from our list.'
-      }))
-    }
-  }
+  // On wide screens something is always open; on phones the list comes first
+  const open = replies?.find(r => r.id === openId)
+  const shown = open || replies?.[0]
 
-  const handleRespond = async (reply) => {
-    const text = responseTexts[reply.id]
-    if (!text?.trim()) return
-    setResponding(r => ({ ...r, [reply.id]: true }))
+  const save = async (e) => {
+    e.preventDefault()
+    const text = drafts[shown.id]?.trim()
+    if (!text || saving) return
+    setSaving(true)
     try {
-      await respondToReply(reply.id, text)
-      setDone(d => ({ ...d, [reply.id]: true }))
-      setExpandedId(null)
-      // Remove from list after short delay
-      setTimeout(() => {
-        setReplies(prev => prev.filter(r => r.id !== reply.id))
-        setDone(d => { const n = { ...d }; delete n[reply.id]; return n })
-      }, 1200)
+      await respondToReply(shown.id, text)
+      const left = replies.filter(r => r.id !== shown.id)
+      setReplies(left)
+      setPendingReplies(left.length)
+      setOpenId(null)
+      toast(`Response to ${shown.customer_name} saved`)
     } catch (err) {
       console.error(err)
       toast('Your response was not saved. Check your connection and try again.', 'error')
     }
-    setResponding(r => ({ ...r, [reply.id]: false }))
-  }
-
-  const replyTypeBadge = (type) => {
-    if (type === 'sensitive') return 'badge-critical'
-    if (type === 'unsubscribe') return 'badge-high'
-    return 'badge-medium'
+    setSaving(false)
   }
 
   return (
-    <div className="flex-1 overflow-y-auto p-4 sm:p-8 scrollbar-thin">
-      <div className="mb-6">
-        <h1 className="section-title mb-1">Flagged Replies</h1>
-        <p className="text-latte text-sm">
-          Customer replies that need your attention.{' '}
-          {replies.length > 0 && (
-            <span className="text-orange-400 font-medium">{replies.length} pending</span>
-          )}
-        </p>
-      </div>
+    <div className="flex-1 overflow-y-auto scrollbar-thin">
+      <div className="max-w-6xl mx-auto px-4 py-8 md:px-8 md:py-10">
+        <PageHeader title="Replies">
+          {replies?.length
+            ? `${replies.length} ${replies.length === 1 ? 'customer needs' : 'customers need'} an answer from a person. The agent handled the rest.`
+            : 'The agent answers simple replies itself and passes the difficult ones to you.'}
+        </PageHeader>
 
-      {loading ? (
-        <div className="space-y-3">
-          {Array(3).fill(0).map((_, i) => (
-            <div key={i} className="card h-20 animate-pulse bg-roast-700" />
-          ))}
-        </div>
-      ) : error ? (
-        <ErrorState message="Could not load replies. Check that the backend is running." onRetry={load} />
-      ) : replies.length === 0 ? (
-        <div className="card text-center py-16">
-          <MessageSquare size={32} className="mx-auto text-mocha mb-3" />
-          <p className="text-latte">No flagged replies right now. You're all caught up.</p>
-        </div>
-      ) : (
-        <div className="space-y-3">
-          {replies.map(r => {
-            const isExpanded = expandedId === r.id
-            const isDone = done[r.id]
-            return (
-              <div
-                key={r.id}
-                className={`card transition-all ${isDone ? 'border-emerald-800 bg-emerald-950/20' : 'border-orange-800 bg-orange-950/10'}`}
-              >
-                {/* Reply header */}
-                <div className="flex items-start justify-between gap-4">
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-2 mb-1">
-                      <p className="font-medium text-cream text-sm">{r.customer_name}</p>
-                      <span className={`badge ${replyTypeBadge(r.reply_type)}`}>
-                        {r.reply_type}
+        {error && !replies ? (
+          <ErrorState message="Could not load replies. Check that the backend is running." onRetry={load} />
+        ) : !replies ? (
+          <div role="status" aria-label="Loading replies" className="h-96 rounded-2xl bg-roast-800 animate-pulse" />
+        ) : replies.length === 0 ? (
+          <p className="rounded-2xl bg-roast-800 text-latte px-6 py-14 text-center text-lg">Nobody is waiting for you.</p>
+        ) : (
+          <div className="grid md:grid-cols-[320px_minmax(0,1fr)] gap-6 items-start">
+            <ul className={open ? 'hidden md:block' : ''}>
+              <AnimatePresence initial={false}>
+                {replies.map(r => (
+                  <motion.li
+                    key={r.id} layout="position"
+                    exit={{ opacity: 0, x: -40 }} transition={STANDARD}
+                    className="border-b border-roast-700"
+                  >
+                    <button
+                      onClick={() => setOpenId(r.id)}
+                      aria-current={shown.id === r.id ? 'true' : undefined}
+                      className={`w-full text-left px-4 py-3.5 rounded-lg transition-colors ${shown.id === r.id ? 'md:bg-roast-700' : 'hover:bg-roast-800'}`}
+                    >
+                      <span className="flex justify-between gap-3">
+                        <span className="font-semibold text-cream">{r.customer_name}</span>
+                        <span className="text-sm text-latte flex-shrink-0">{timeAgo(r.created_at)}</span>
                       </span>
-                    </div>
-                    <p className="text-xs text-latte mb-2">
-                      {parseApiDate(r.created_at).toLocaleString('en-IN', {
-                        day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit',
-                        timeZone: 'Asia/Kolkata'
-                      })}
-                    </p>
-                    <p className="text-sm text-roast-200 bg-roast-900/60 rounded-lg p-3 italic">
-                      "{r.message}"
-                    </p>
-                  </div>
+                      <span className="block text-latte text-[15px] truncate">{r.message}</span>
+                    </button>
+                  </motion.li>
+                ))}
+              </AnimatePresence>
+            </ul>
 
-                  <div className="flex items-center gap-2 flex-shrink-0">
-                    {isDone ? (
-                      <span className="badge badge-success">
-                        <Check size={10} /> Saved
-                      </span>
-                    ) : (
-                      <button
-                        onClick={() => handleToggle(r.id)}
-                        className="btn-secondary flex items-center gap-1.5"
-                      >
-                        Respond
-                        {isExpanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
-                      </button>
-                    )}
-                  </div>
-                </div>
+            <article className={`rounded-2xl bg-[#fbecd3] text-roast-900 p-5 md:p-7 ${open ? '' : 'hidden md:block'}`}>
+              <button onClick={() => setOpenId(null)} className="md:hidden flex items-center gap-2 -ml-1 mb-4 font-medium"><ArrowLeft size={16} /> All replies</button>
+              <h2 className="font-display text-3xl leading-none">{shown.customer_name}</h2>
+              <p className="text-roast-600 mt-2">
+                {KIND[shown.reply_type]}. {STAGES[shown.customer_stage].label} customer, {formatRupeesFull(shown.customer_spend)} spent.{' '}
+                <Link to={`/customers?customer=${shown.customer_id}`} className="underline underline-offset-2 text-roast-900">See orders</Link>
+              </p>
 
-                {/* Inline reply composer */}
-                {isExpanded && !isDone && (
-                  <div className="mt-4 pt-4 border-t border-roast-700">
-                    <p className="text-xs text-latte font-medium mb-2">Your response</p>
-                    <textarea
-                      aria-label={`Response to ${r.customer_name}`}
-                      rows={3}
-                      className="input w-full resize-none text-sm leading-relaxed mb-3"
-                      value={responseTexts[r.id] || ''}
-                      onChange={e => setResponseTexts(t => ({ ...t, [r.id]: e.target.value }))}
-                      placeholder="Type your response..."
-                    />
-                    <div className="flex flex-wrap gap-3 items-center justify-between">
-                      <div className="flex items-center gap-1.5 text-xs text-mocha">
-                        <AlertTriangle size={11} className="text-orange-400" />
-                        This saves your response and clears the flag. It is not delivered to the customer yet.
-                      </div>
-                      <div className="flex gap-2">
-                        <button onClick={() => setExpandedId(null)} className="btn-ghost">
-                          Cancel
-                        </button>
-                        <button
-                          onClick={() => handleRespond(r)}
-                          disabled={responding[r.id] || !responseTexts[r.id]?.trim()}
-                          className="btn-primary flex items-center gap-2 disabled:opacity-40"
-                        >
-                          <Check size={13} />
-                          {responding[r.id] ? 'Saving…' : 'Save response'}
-                        </button>
-                      </div>
-                    </div>
+              <div className="mt-6 rounded-xl bg-[#efe0c6] p-4 space-y-3">
+                {shown.original_message && (
+                  <div className="max-w-[85%]">
+                    <Bubble className="px-3.5 py-2.5">{shown.original_message}</Bubble>
+                    <p className="text-sm text-roast-600 mt-1">
+                      From <Link to={`/campaigns/${shown.campaign_id}`} className="underline underline-offset-2">{shown.campaign_name}</Link>
+                    </p>
                   </div>
                 )}
+                <p className="ml-auto w-fit max-w-[85%] rounded-xl rounded-tr-sm bg-white px-3.5 py-2.5 text-lg leading-snug">{shown.message}</p>
               </div>
-            )
-          })}
-        </div>
-      )}
+
+              <form onSubmit={save} className="mt-5">
+                <label htmlFor="response" className="font-semibold">Your response</label>
+                <textarea
+                  id="response" rows={4}
+                  value={drafts[shown.id] || ''}
+                  onChange={e => setDrafts(d => ({ ...d, [shown.id]: e.target.value }))}
+                  className="mt-1.5 w-full rounded-lg border border-roast-300 bg-white px-3.5 py-2.5 resize-none leading-snug"
+                />
+                <div className="flex flex-wrap items-center justify-between gap-3 mt-2">
+                  <p className="text-sm text-roast-600 max-w-[46ch]">Saving clears this from your list. ShopPulse does not deliver responses yet, so contact the customer yourself.</p>
+                  <button type="submit" disabled={!drafts[shown.id]?.trim() || saving} className="btn-gold">{saving ? 'Saving' : 'Save response'}</button>
+                </div>
+              </form>
+            </article>
+          </div>
+        )}
+      </div>
     </div>
   )
 }
