@@ -1,233 +1,200 @@
-import { useState, useEffect } from 'react'
-import { useNavigate } from 'react-router-dom'
-import { getOpportunities, getCustomerStats } from '../lib/api'
-import { formatRupees } from '../lib/utils'
-import { TrendingUp, RefreshCw, Sparkles, AlertTriangle, Zap } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { getCustomerMap, getOpportunities } from '../lib/api'
+import { markIntroPlayed, shouldPlayIntro } from '../lib/intro'
+import useMediaQuery from '../lib/useMediaQuery'
+import { daysSince, formatRupeesFull } from '../lib/utils'
+import { activityByCustomer, jobFor, resumePolling, useAgent } from '../agent/agentStore'
+import AgentPanel from '../agent/AgentPanel'
+import Phone from '../agent/Phone'
+import useTypewriter from '../agent/useTypewriter'
+import CustomerMap from '../map/CustomerMap'
+import CountUp from '../components/CountUp'
+import ErrorState from '../components/ErrorState'
+import StakeGlass from '../components/StakeGlass'
 
-function getGreeting() {
-  const h = new Date().getHours()
-  if (h < 12) return 'Good morning.'
-  if (h < 17) return 'Good afternoon.'
-  return 'Good evening.'
+const REFRESH_MS = 60000 // matches how often the backend scans
+const PHONE_QUERY = '(max-width: 767px)'
+const NOTHING = new Map()
+
+function useSize() {
+  const [size, setSize] = useState({ width: 0, height: 0 })
+  const ref = useCallback((el) => {
+    if (!el) return
+    const measure = () => setSize({ width: el.offsetWidth, height: el.offsetHeight })
+    measure()
+    new ResizeObserver(measure).observe(el)
+  }, [])
+  return [ref, size]
 }
+
+const matches = (c, criteria) =>
+  c.stage === criteria.lifecycle_stage && c.orders >= (criteria.min_orders || 0)
 
 export default function OpportunityFeed() {
-  const [opportunities, setOpportunities] = useState([])
-  const [stats, setStats] = useState(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState(null)
-  const navigate = useNavigate()
+  const [opportunities, setOpportunities] = useState(null)
+  const [customers, setCustomers] = useState(null)
+  const [scannedAt, setScannedAt] = useState(null)
+  const [error, setError] = useState(false)
+  const [criteria, setCriteria] = useState(null)
+  const [intro] = useState(shouldPlayIntro)
+  const agent = useAgent()
+  const flat = useMediaQuery(PHONE_QUERY)
+  const [stageRef, stage] = useSize()
+  const [headingRef, heading] = useSize()
 
-  const loadOpportunities = async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const [oppRes, statsRes] = await Promise.all([
-        getOpportunities(),
-        getCustomerStats(),
-      ])
-      // Guard against malformed AI responses (known Groq edge case)
-      const raw = oppRes.data
-      const opps = Array.isArray(raw)
-        ? raw
-        : Array.isArray(raw?.opportunities)
-          ? raw.opportunities
-          : []
-      setOpportunities(opps)
-      setStats(statsRes.data)
-    } catch (err) {
-      console.error(err)
-      setError('Could not load opportunities. Is the backend running?')
+  const load = useCallback(async () => {
+    const [opps, map] = await Promise.all([getOpportunities(), getCustomerMap()])
+    setOpportunities(opps.data.opportunities)
+    setCustomers(map.data)
+    setScannedAt(opps.data.last_updated)
+    setError(false)
+  }, [])
+  const loadFirst = useCallback(() => {
+    load().catch(e => { console.error(e); setError(true) })
+  }, [load])
+
+  useEffect(() => {
+    loadFirst()
+    resumePolling()
+    const timer = setInterval(() => { if (!document.hidden) load().catch(console.error) }, REFRESH_MS)
+    return () => clearInterval(timer)
+  }, [load, loadFirst])
+
+  const ready = Boolean(opportunities && customers)
+  useEffect(() => {
+    if (!ready) return
+    const timer = setTimeout(markIntroPlayed, 600)
+    return () => clearTimeout(timer)
+  }, [ready])
+
+  const openId = opportunities?.some(o => o.id === agent.openId) ? agent.openId : null
+  const job = jobFor(agent, openId)
+  const opened = opportunities?.find(o => o.id === openId)
+  const segment = useMemo(() => {
+    if (job.segment || !opened || !customers || !job.draft) return job.segment
+    // The agent failed before selecting anyone and the user wrote the message: apply the same criteria here
+    const members = customers.filter(c => matches(c, opened.segment_criteria))
+    const [top] = members
+    return {
+      customer_ids: members.map(c => c.id),
+      count: members.length,
+      sample: top && {
+        first_name: top.name.split(' ')[0], days: daysSince(top.last_purchase_date),
+        order_count: top.orders, total_spend: top.spend,
+      },
     }
-    setLoading(false)
-  }
+  }, [job.segment, job.draft, opened, customers])
+  const selectedIds = openId ? segment?.customer_ids || null : null
 
-  useEffect(() => { loadOpportunities() }, [])
-
-  const getActedIds = () => {
-    try { return JSON.parse(sessionStorage.getItem('shoppulse_acted_opportunities') || '[]') }
-    catch { return [] }
-  }
-
-  const markActed = (id) => {
-    const current = getActedIds()
-    if (!current.includes(id)) {
-      sessionStorage.setItem('shoppulse_acted_opportunities', JSON.stringify([...current, id]))
+  // Everything that happened this session, across all campaigns
+  const activity = useMemo(() => {
+    const sent = Object.values(agent.jobs).filter(j => j.activity)
+    if (!sent.length && job.status !== 'sent') return NOTHING
+    const all = new Map()
+    if (openId) {
+      // Until the first report arrives, every message in this campaign is still waiting
+      if (job.status === 'sent' && !job.activity) selectedIds?.forEach(id => all.set(id, { status: 'pending' }))
+      return activityByCustomer(job.activity, all)
     }
-  }
+    sent.forEach(j => activityByCustomer(j.activity, all))
+    return all
+  }, [agent.jobs, openId, selectedIds])
 
-  const visibleOpportunities = opportunities.filter(o => !getActedIds().includes(o.id))
-  const totalAtStake = visibleOpportunities.reduce((s, o) => s + (o.revenue_at_stake || 0), 0)
+  // An order can move a customer to another stage, so fetch the map again when one arrives
+  const orders = Object.values(agent.jobs).reduce(
+    (n, j) => n + (j.activity?.messages.filter(m => m.status === 'purchased').length || 0), 0)
+  const lastOrders = useRef(orders)
+  useEffect(() => {
+    if (orders !== lastOrders.current) {
+      lastOrders.current = orders
+      load().catch(console.error)
+    }
+  }, [orders, load])
 
-  return (
-    <div className="flex-1 overflow-y-auto p-8 scrollbar-thin">
-      {/* Header */}
-      <div className="flex items-start justify-between mb-8">
-        <div>
-          <h1 className="font-display text-2xl font-semibold text-cream leading-tight">
-            {getGreeting()} <span className="text-gilt">Here's what matters today.</span>
-          </h1>
-          <p className="text-roast-300 mt-1 text-sm">
-            AI has scanned your 500 customers and found{' '}
-            <span className="text-cream font-medium">{visibleOpportunities.length} revenue opportunities.</span>
-          </p>
-        </div>
-        <button
-          onClick={loadOpportunities}
-          disabled={loading}
-          className="btn-ghost flex items-center gap-2 disabled:opacity-50"
-        >
-          <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
-          Refresh
-        </button>
-      </div>
-
-      {/* Stats bar */}
-      {stats && (
-        <div className="grid grid-cols-4 gap-4 mb-8">
-          <div className="card">
-            <p className="stat-label mb-1">Total Customers</p>
-            <p className="stat-value">{stats.total_customers?.toLocaleString()}</p>
-          </div>
-          <div className="card">
-            <p className="stat-label mb-1">Revenue At Stake</p>
-            <p className="stat-value rupee">{formatRupees(totalAtStake)}</p>
-          </div>
-          <div className="card">
-            <p className="stat-label mb-1">At Risk</p>
-            <p className="stat-value text-orange-400">
-              {(stats.stage_breakdown?.at_risk || 0).toLocaleString()}
-            </p>
-          </div>
-          <div className="card">
-            <p className="stat-label mb-1">Loyal</p>
-            <p className="stat-value text-emerald-400">
-              {(stats.stage_breakdown?.loyal || 0).toLocaleString()}
-            </p>
-          </div>
-        </div>
-      )}
-
-      {/* Opportunity Cards */}
-      <div className="space-y-4">
-        <div className="flex items-center gap-2 mb-2">
-          <div className="w-2 h-2 rounded-full bg-gilt live-dot" />
-          <p className="text-xs text-roast-400 uppercase tracking-wider font-medium">
-            Live Opportunities — AI Ranked by Revenue
-          </p>
-        </div>
-
-        {error && (
-          <div className="card border-red-800 bg-red-950/20 flex items-center gap-3">
-            <AlertTriangle size={16} className="text-red-400" />
-            <p className="text-sm text-red-300">{error}</p>
-          </div>
-        )}
-
-        {loading ? (
-          <div className="space-y-4">
-            {[1, 2, 3].map(i => (
-              <div key={i} className="card animate-pulse h-40 bg-roast-700" />
-            ))}
-          </div>
-        ) : visibleOpportunities.length === 0 && !error ? (
-          <div className="card text-center py-16">
-            <TrendingUp size={32} className="mx-auto text-roast-500 mb-3" />
-            <p className="text-roast-300">No opportunities right now. Check back after seeding data.</p>
-            <p className="text-roast-500 text-xs mt-2">
-              The Watching Agent scans every 60s — try refreshing in a moment.
-            </p>
-          </div>
-        ) : (
-          visibleOpportunities.map((opp, i) => (
-            <OpportunityCard
-              key={opp.id || i}
-              opp={opp}
-              rank={i + 1}
-              onAct={() => {
-                markActed(opp.id)
-                navigate('/campaigns/new', { state: { opportunity: opp } })
-              }}
-            />
-          ))
-        )}
-      </div>
-    </div>
+  const highlightIds = useMemo(
+    () => (criteria && customers ? customers.filter(c => matches(c, criteria)).map(c => c.id) : null),
+    [criteria, customers],
   )
-}
 
-function OpportunityCard({ opp, rank, onAct }) {
-  const urgencyStyles = {
-    critical: 'border-red-700 bg-red-950/20',
-    high: 'border-orange-700 bg-orange-950/20',
-    medium: 'border-yellow-800 bg-yellow-950/10',
-  }
+  const typed = useTypewriter(job.message, job.typeOut)
+  const total = opportunities?.reduce((sum, o) => sum + o.revenue_at_stake, 0) || 0
+  const reach = opportunities?.reduce((sum, o) => sum + o.customer_count, 0) || 0
 
-  const urgencyBadge = {
-    critical: 'badge-critical',
-    high: 'badge-high',
-    medium: 'badge-medium',
+  // On short screens an open campaign needs the room more than the headline does
+  const compact = Boolean(openId) && !flat && stage.height > 0 && stage.height < 740
+  const free = Math.max(stage.height - heading.height, 0)
+  const phoneHeight = Math.round(Math.min(410, Math.max(230, free - 222)))
+  const phone = flat ? { width: 110, height: 110 } : { width: Math.max(188, Math.round(phoneHeight * 0.56)), height: phoneHeight }
+
+  if (error && !ready) {
+    return (
+      <div className="p-4 sm:p-8">
+        <ErrorState message="Could not load your customers. Check that the backend is running." onRetry={loadFirst} />
+      </div>
+    )
   }
 
   return (
-    <div
-      className={`rounded-xl border p-6 transition-all hover:border-gilt/50 cursor-default ${
-        urgencyStyles[opp.urgency] || 'border-roast-700 bg-roast-800'
-      }`}
-    >
-      <div className="flex items-start justify-between gap-6">
-        <div className="flex-1">
-          <div className="flex items-center gap-3 mb-3">
-            <span className="text-xs font-mono text-roast-500">#{rank}</span>
-            <span className={`badge ${urgencyBadge[opp.urgency] || 'badge-medium'}`}>
-              {opp.urgency || 'medium'}
-            </span>
-            {opp.opportunity_type && (
-              <span className="text-xs text-roast-500 capitalize">{opp.opportunity_type}</span>
-            )}
-          </div>
-          <h3 className="font-display font-semibold text-cream text-lg mb-1">{opp.title}</h3>
-          <p className="text-sm text-roast-300 mb-4">{opp.subtitle}</p>
-          <div className="flex items-center gap-6 text-sm">
-            <span className="rupee text-xl">{formatRupees(opp.revenue_at_stake || 0)}</span>
-            <span className="text-roast-400 flex items-center gap-1.5">
-              <span className="w-1 h-1 rounded-full bg-roast-600" />
-              {opp.customer_count || 0} customers
-            </span>
-            {opp.avg_days_lapsed && (
-              <span className="text-roast-400 flex items-center gap-1.5">
-                <span className="w-1 h-1 rounded-full bg-roast-600" />
-                avg {opp.avg_days_lapsed} days lapsed
+    <div id="live-page" className="flex-1 min-h-0 overflow-y-auto scrollbar-thin">
+      <div className="lg:h-full lg:min-h-[560px] lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(380px,430px)]">
+        <section ref={stageRef} aria-label="Customer map" className={`relative md:h-[860px] lg:h-full ${openId ? 'h-[330px]' : 'h-[660px]'}`}>
+          <div ref={headingRef} className="relative z-10 pointer-events-none px-4 md:px-8 pt-5 md:pt-6 flex items-end justify-between gap-x-8 gap-y-4">
+            <h1 className={openId ? 'hidden md:block' : ''}>
+              <span className="block text-lg md:text-xl text-latte leading-tight">Your agent found</span>
+              <span className="block font-display text-cream leading-[0.95] tracking-[-0.02em] min-h-[0.95em]" style={{ fontSize: compact ? 60 : flat ? '19vw' : `clamp(64px, min(${Math.round(stage.width * 0.118)}px, 15.5vh), 150px)` }}>
+                {ready && <CountUp value={total} format={formatRupeesFull} intro={intro} />}
               </span>
+              <span className="block text-lg md:text-xl text-latte leading-tight mt-2">
+                {ready ? `at stake with ${reach} of your ${customers.length} customers` : 'Reading your customers'}
+              </span>
+            </h1>
+            {ready && opportunities.length > 0 && !compact && stage.width >= 800 && (
+              <div className="hidden md:block"><StakeGlass opportunities={opportunities} intro={intro} /></div>
             )}
           </div>
-        </div>
-
-        <div className="flex flex-col items-end gap-3 flex-shrink-0">
-          <button
-            onClick={onAct}
-            className="btn-primary flex items-center gap-2"
-          >
-            <Sparkles size={13} />
-            Act on this
-          </button>
-          {opp.recommended_channel && (
-            <p className="text-xs text-roast-500">
-              via <span className="text-roast-300 capitalize">{opp.recommended_channel}</span>
-            </p>
+          {ready && stage.width > 0 && (
+            <CustomerMap
+              customers={customers}
+              selectedIds={selectedIds}
+              highlightIds={openId ? null : highlightIds}
+              activity={activity}
+              working={job.status === 'drafting' || typed.typing}
+              flat={flat}
+              intro={intro}
+              insetTop={heading.height}
+              phone={phone}
+            >
+              {flat ? (
+                <p className="text-center leading-tight text-sm text-latte w-28">
+                  <span className="block font-display text-4xl text-cream">{selectedIds?.length}</span>
+                  customers selected
+                </p>
+              ) : (
+                <Phone
+                  size={phone}
+                  sample={segment?.sample}
+                  count={segment?.count}
+                  message={typed.text}
+                  typing={typed.typing || (job.status === 'drafting' && Boolean(job.message))}
+                  waiting={job.status === 'failed' ? 'No message yet' : 'The message appears here as the agent writes it'}
+                  replies={job.activity?.replies.slice(-2)}
+                  more={job.activity?.replies.length > 2 ? `${job.activity.replies.length} replies so far` : null}
+                />
+              )}
+            </CustomerMap>
           )}
-        </div>
-      </div>
+        </section>
 
-      {/* AI reasoning */}
-      {opp.ai_reasoning && (
-        <div className="mt-4 pt-4 border-t border-roast-700/50">
-          <div className="flex items-start gap-2">
-            <Zap size={11} className="text-gilt mt-0.5 flex-shrink-0" />
-            <p className="text-xs text-roast-400 leading-relaxed">{opp.ai_reasoning}</p>
-          </div>
-        </div>
-      )}
+        <aside id="agent-panel" aria-label="Agent" className="lg:overflow-y-auto scrollbar-thin px-4 pb-8 md:px-8 lg:px-5 lg:py-5">
+          {ready ? (
+            <AgentPanel opportunities={opportunities} agent={{ ...agent, openId }} onHighlight={setCriteria} flat={flat} typing={typed.typing} scannedAt={scannedAt} />
+          ) : (
+            <div role="status" aria-label="Loading opportunities" className="space-y-3 animate-pulse">
+              {[56, 40, 40].map((h, i) => <div key={i} className="rounded-2xl bg-roast-800" style={{ height: h * 4 }} />)}
+            </div>
+          )}
+        </aside>
+      </div>
     </div>
   )
 }

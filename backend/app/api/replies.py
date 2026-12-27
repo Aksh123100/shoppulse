@@ -4,7 +4,7 @@ from sqlalchemy import desc
 from pydantic import BaseModel
 
 from app.core.database import get_db
-from app.models.models import CustomerReply, Customer
+from app.models.models import Campaign, CampaignMessage, Customer, CustomerReply
 
 router = APIRouter(prefix="/replies", tags=["replies"])
 
@@ -15,25 +15,35 @@ class RespondPayload(BaseModel):
 
 @router.get("/flagged")
 def get_flagged_replies(db: Session = Depends(get_db)):
-    replies = db.query(CustomerReply).filter(
+    rows = db.query(CustomerReply, Customer, Campaign.name, CampaignMessage.message_text).join(
+        Customer, Customer.id == CustomerReply.customer_id
+    ).join(
+        Campaign, Campaign.id == CustomerReply.campaign_id
+    ).outerjoin(
+        CampaignMessage,
+        (CampaignMessage.campaign_id == CustomerReply.campaign_id)
+        & (CampaignMessage.customer_id == CustomerReply.customer_id),
+    ).filter(
         CustomerReply.flagged_to_marketer == True
     ).order_by(desc(CustomerReply.created_at)).all()
 
-    result = []
-    for r in replies:
-        customer = db.query(Customer).filter(Customer.id == r.customer_id).first()
-        result.append({
+    return [
+        {
             "id": r.id,
             "customer_id": r.customer_id,
-            "customer_name": customer.name if customer else "Unknown",
+            "customer_name": customer.name,
+            "customer_stage": customer.lifecycle_stage.value,
+            "customer_spend": customer.total_spend or 0,
             "campaign_id": r.campaign_id,
+            "campaign_name": campaign_name,
+            "original_message": message_text,
             "message": r.message,
             "reply_type": r.reply_type.value,
             "flagged": r.flagged_to_marketer,
             "created_at": r.created_at.isoformat(),
-        })
-
-    return result
+        }
+        for r, customer, campaign_name, message_text in rows
+    ]
 
 
 @router.post("/{reply_id}/respond")

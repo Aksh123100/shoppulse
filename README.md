@@ -12,10 +12,11 @@
 
 ## What it does
 
-- **Opportunity Feed** — WatchingAgent scans 500 customers every 60s, builds ranked revenue opportunity cards (at-risk, churned, loyal-primed) from pure SQL. No AI tokens spent on scanning.
-- **AI Campaign Builder** — Two-turn conversational agent: turn 1 analyzes the segment and proposes a campaign with past learnings; turn 2 ("go ahead") calls `create_campaign` immediately. Powered by Groq (llama/gpt-oss via OpenAI-compatible SDK).
-- **Live Campaign Tracking** — 3s polling shows delivery, open, click, purchase rates as the channel stub fires async callbacks.
-- **Flagged Replies** — Unsubscribes and sensitive replies are auto-classified and surfaced to the marketer with an inline response composer.
+- **Live customer map** — One coffee bean per customer (Three.js), grouped by lifecycle stage. Drift, pulses and gold beans are driven by real customer and campaign data. Phones and browsers without WebGL get a flat 2D version.
+- **Agent panel** — Three revenue opportunities from pure SQL. Open one and the agent selects the customers, checks past campaigns and drafts a message, streaming each step. You approve, edit or skip. Nothing is sent without approval.
+- **Plan a campaign** — The same agent in a chat: it proposes a plan, creates the campaign when you agree, and waits for approval to send.
+- **Campaign results** — One bean per customer at each step from delivered to ordered, updating while callbacks arrive.
+- **Replies** — Simple replies and unsubscribes are answered automatically; complaints wait for a person.
 - **Customer Lifecycle** — Health scores and lifecycle stages (new → growing → loyal → at_risk → churned) update automatically on every purchase callback.
 
 ## Structure
@@ -33,13 +34,11 @@ shoppulse/
 │       └── seed.py           500 customers, ~1800 orders, 12 campaigns
 ├── channel-stub/     Simulated WhatsApp/SMS — 82% delivery, 45% open, 35% purchase, 15% reply
 └── frontend/         React + Vite + TailwindCSS
-    └── src/pages/
-        ├── OpportunityFeed.jsx
-        ├── CampaignBuilder.jsx   Chat UI with sessionStorage persistence
-        ├── CampaignDetail.jsx    Live polling stats
-        ├── Campaigns.jsx         Draft / Live / Completed sections
-        ├── Customers.jsx
-        └── Replies.jsx
+    └── src/
+        ├── map/       Bean simulation with 3D and 2D renderers
+        ├── agent/     Agent panel, live steps, phone, campaign state
+        ├── pages/     Live map, Campaigns, Plan, Customers, Replies
+        └── demo/      In-browser sample backend, preview builds only
 ```
 
 ## Running locally
@@ -346,3 +345,11 @@ Customer lifecycle stage (new → growing → loyal → at_risk → churned) and
 - Prometheus metrics — agent latency, tool call frequency, callback processing time
 - Alerting on callback failure rate spikes — if delivery rate drops below 60%, notify the team
 - LLM observability (LangSmith or Langfuse) — trace every ReAct loop, see which tools were called, catch prompt regressions
+
+## Preview deployments
+
+Vercel preview builds run on sample data in the browser (`frontend/src/demo`), so they work without a backend and never send anything. Production builds do not include it. To try it locally:
+
+```bash
+cd frontend && VITE_DEMO=true npm run dev
+```

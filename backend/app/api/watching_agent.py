@@ -24,6 +24,7 @@ from dotenv import load_dotenv
 from openai import OpenAI  # Groq uses OpenAI-compatible SDK
 
 from app.core.database import SessionLocal
+from app.services.opportunities import scan_opportunities
 from app.models.models import (
     Campaign, CampaignMessage, CustomerReply,
     CampaignMemory, Customer,
@@ -197,67 +198,7 @@ async def opportunity_scanner():
         opportunity_cache["raw_stats"] = segments
 
         # ── PURE SQL OPPORTUNITY CARDS — no Groq needed ──
-        now = datetime.utcnow()
-        opportunities = []
-
-        # Card 1: At-risk customers
-        at_risk_customers = db.query(Customer)\
-            .filter(Customer.lifecycle_stage == LifecycleStage.at_risk).all()
-        if at_risk_customers:
-            count = len(at_risk_customers)
-            revenue = round(sum(c.total_spend or 0 for c in at_risk_customers) * 0.15, 2)
-            days_list = [(now - c.last_purchase_date).days for c in at_risk_customers if c.last_purchase_date]
-            avg_days = round(sum(days_list) / len(days_list)) if days_list else 0
-            opportunities.append({
-                "id": "opp-at-risk",
-                "title": "High-Value At-Risk Customers",
-                "subtitle": f"{count} customers averaging {avg_days} days inactive",
-                "revenue_at_stake": revenue,
-                "customer_count": count,
-                "urgency": "high" if count > 50 else "medium",
-                "opportunity_type": "lapsed",
-                "ai_reasoning": f"{count} at-risk customers haven't returned. Average inactivity: {avg_days} days. Revenue at stake: ₹{revenue:,.0f}.",
-                "recommended_channel": "whatsapp",
-            })
-
-        # Card 2: Churned customers
-        churned_customers = db.query(Customer)\
-            .filter(Customer.lifecycle_stage == LifecycleStage.churned).all()
-        if churned_customers:
-            count = len(churned_customers)
-            revenue = round(sum(c.total_spend or 0 for c in churned_customers) * 0.15, 2)
-            opportunities.append({
-                "id": "opp-churned",
-                "title": "Churned Customers Worth Winning Back",
-                "subtitle": f"{count} customers who haven't ordered in 90+ days",
-                "revenue_at_stake": revenue,
-                "customer_count": count,
-                "urgency": "high" if count > 30 else "medium",
-                "opportunity_type": "retry",
-                "ai_reasoning": f"{count} churned customers with ₹{revenue:,.0f} recovery potential. A strong re-engagement offer could win back 15-20%.",
-                "recommended_channel": "sms",
-            })
-
-        # Card 3: Loyal customers primed for upsell
-        loyal_customers = db.query(Customer)\
-            .filter(Customer.lifecycle_stage == LifecycleStage.loyal,
-                    Customer.order_count >= 6).all()
-        if loyal_customers:
-            count = len(loyal_customers)
-            revenue = round(sum(c.total_spend or 0 for c in loyal_customers) * 0.10, 2)
-            opportunities.append({
-                "id": "opp-loyal-upsell",
-                "title": "Loyal Customers Ready for Subscription",
-                "subtitle": f"{count} regulars ordering 6+ times",
-                "revenue_at_stake": revenue,
-                "customer_count": count,
-                "urgency": "medium",
-                "opportunity_type": "primed",
-                "ai_reasoning": f"{count} loyal customers are prime candidates for a subscription pitch. Best time to convert is between order 6 and 10.",
-                "recommended_channel": "whatsapp",
-            })
-
-        opportunities.sort(key=lambda x: x["revenue_at_stake"], reverse=True)
+        opportunities = scan_opportunities(db)
         opportunity_cache["opportunities"] = opportunities
         opportunity_cache["last_updated"] = datetime.utcnow()
         print(f"[WatchingAgent] Opportunity cache refreshed")
@@ -351,12 +292,18 @@ Reply with just the single word, nothing else."""
 #   Only fires when a campaign completes — maybe 2-3 times in a demo
 # ─────────────────────────────────────────────
 
+# A campaign is "completed" once every message is out, but opens and orders keep arriving
+# for several minutes. Saving results sooner would teach the agent from half the data.
+RESULTS_SETTLE_TIME = timedelta(minutes=7)
+
+
 async def memory_updater():
     db = get_db_session()
     try:
         # ── PURE SQL DETECTION — zero AI ──
         completed_without_memory = db.query(Campaign)\
             .filter(Campaign.status == CampaignStatus.completed)\
+            .filter(Campaign.completed_at <= datetime.utcnow() - RESULTS_SETTLE_TIME)\
             .outerjoin(CampaignMemory, CampaignMemory.campaign_id == Campaign.id)\
             .filter(CampaignMemory.id == None)\
             .all()
@@ -470,5 +417,3 @@ def stop_watching_agent():
     print("[WatchingAgent] Stopped")
 
 
-def get_cached_opportunities():
-    return opportunity_cache

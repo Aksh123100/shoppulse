@@ -8,15 +8,19 @@ Get free key at: console.groq.com (no credit card)
 import json
 import os
 import uuid
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 from sqlalchemy import func
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from datetime import datetime, timedelta
 from openai import OpenAI
 from dotenv import load_dotenv
 
 from app.core.database import get_db
+from app.services.agent_steps import StreamedTurn, event, friendly_error, run_calls
+from app.services.campaign_drafter import draft_events
+from app.services.opportunities import filter_customers, get_definition
 from app.models.models import (
     Customer, Order, Campaign, CampaignMessage,
     CampaignMemory, LifecycleStage, MessageStatus, Channel, CampaignStatus
@@ -52,6 +56,19 @@ class CreateCampaignRequest(BaseModel):
     campaign_name: str
     channel: str = "whatsapp"
     opportunity_type: str = "custom"
+
+
+class DraftRequest(BaseModel):
+    opportunity_id: str
+
+
+class ApproveDraftRequest(BaseModel):
+    opportunity_id: str
+    campaign_name: str = Field(min_length=1, max_length=120)
+    message_template: str = Field(min_length=1, max_length=1000)
+    reasoning: str = ""
+    # Who the marketer saw when approving. Anyone who has since left the group is dropped.
+    customer_ids: list[str] | None = None
 
 
 # ─────────────────────────────────────────────
@@ -155,6 +172,7 @@ TOOLS = [
                 "properties": {
                     "lifecycle_stage": _nullable("string"),
                     "min_spend": _nullable("number"),
+                    "min_orders": _nullable("integer"),
                     "days_since_purchase": _nullable("integer"),
                     "min_health_score": _nullable("number"),
                 }
@@ -179,6 +197,7 @@ TOOLS = [
                     "opportunity_type": {"type": "string", "description": "lapsed, primed, retry, or custom"},
                     "ai_reasoning": {"type": "string"},
                     "min_spend": _nullable("number"),
+                    "min_orders": _nullable("integer"),
                     "days_since_purchase": _nullable("integer"),
                 },
                 "required": ["name", "message_template", "channel", "opportunity_type", "ai_reasoning"]
@@ -362,18 +381,7 @@ def execute_get_channel_profile(params: dict, db: Session) -> dict:
 
 
 def execute_create_segment(params: dict, db: Session) -> dict:
-    query = db.query(Customer)
-    if "lifecycle_stage" in params:
-        query = query.filter(Customer.lifecycle_stage == params["lifecycle_stage"])
-    if "min_spend" in params:
-        query = query.filter(Customer.total_spend >= params["min_spend"])
-    if "min_health_score" in params:
-        query = query.filter(Customer.health_score >= params["min_health_score"])
-    if "max_health_score" in params:
-        query = query.filter(Customer.health_score <= params["max_health_score"])
-    if "days_since_purchase" in params:
-        cutoff = datetime.utcnow() - timedelta(days=params["days_since_purchase"])
-        query = query.filter(Customer.last_purchase_date <= cutoff)
+    query = filter_customers(db.query(Customer), params)
     customers = query.all()
     total_spend = sum(c.total_spend or 0 for c in customers)
     return {
@@ -385,9 +393,12 @@ def execute_create_segment(params: dict, db: Session) -> dict:
 
 
 def execute_create_campaign(params: dict, db: Session) -> dict:
-    criteria = {k: params[k] for k in ["lifecycle_stage", "min_spend", "days_since_purchase", "min_health_score"] if k in params}
+    criteria = {k: params[k] for k in ["lifecycle_stage", "min_spend", "min_orders", "days_since_purchase", "min_health_score"] if k in params}
     segment_result = execute_create_segment(criteria, db)
     customer_ids = segment_result["customer_ids"]
+    if params.get("only_customer_ids") is not None:
+        shown = set(params["only_customer_ids"])
+        customer_ids = [cid for cid in customer_ids if cid in shown]
     if not customer_ids:
         return {"error": "No customers match the segment criteria"}
     campaign = Campaign(
@@ -395,7 +406,7 @@ def execute_create_campaign(params: dict, db: Session) -> dict:
         opportunity_type=params["opportunity_type"],
         segment_criteria=criteria, total_customers=len(customer_ids),
         status=CampaignStatus.draft, ai_reasoning=params.get("ai_reasoning", ""),
-        estimated_revenue=round(segment_result.get('total_spend_rupees', 0.0) * 0.15, 2), created_at=datetime.utcnow()
+        estimated_revenue=round(segment_result.get('total_spend_rupees', 0.0) * params.get("revenue_rate", 0.15), 2), created_at=datetime.utcnow()
     )
     db.add(campaign)
     db.flush()
@@ -517,7 +528,8 @@ def run_tool(tool_name: str, tool_input: dict, db: Session) -> str:
 # - append {"role": "tool", "content": result, "tool_call_id": id}
 # ─────────────────────────────────────────────
 
-def run_react_loop(messages: list, db: Session, max_iterations: int = 10) -> str:
+def react_events(messages: list, db: Session, max_iterations: int = 10):
+    """Run the agent, yielding each step as it happens: step, text, campaign, then reply or error."""
     system_prompt = """You are ShopPulse's AI marketing agent for Brew & Co., a coffee chain CRM.
 
 Your job: help the marketer reach the right customers with the right message at the right time.
@@ -552,49 +564,54 @@ Tone: direct, data-driven, brief."""
             role = "assistant" if msg["role"] == "assistant" else "user"
             openai_messages.append({"role": role, "content": msg["content"]})
 
-    iteration = 0
-    while iteration < max_iterations:
-        iteration += 1
-
-        try:
-            response = client.chat.completions.create(
+    try:
+        for turn_number in range(max_iterations):
+            think_id = f"think-{turn_number}"
+            label = "Reading your request" if turn_number == 0 else "Reading the results"
+            yield event("step", id=think_id, status="running", label=label)
+            turn = StreamedTurn(client.chat.completions.create(
                 model=GROQ_MODEL,
                 messages=openai_messages,
                 tools=TOOLS,
                 tool_choice="auto",
                 max_tokens=2048,
                 temperature=0.2,
-            )
-        except Exception as e:
-            err = str(e)
-            if "413" in err or "rate_limit" in err.lower() or "tokens" in err.lower():
-                return "I hit a token limit on this request. Try a shorter question or ask about a smaller segment."
-            return f"AI service error: {err[:200]}"
+                stream=True,
+            ))
+            started = False
+            for text in turn:
+                if not started:
+                    started = True
+                    yield event("step", id=think_id, status="done", label=label)
+                yield event("text", text=text)
+            if not started:
+                yield event("step", id=think_id, status="done", label=label)
 
-        response_message = response.choices[0].message
+            if not turn.calls:
+                yield event("reply", text=turn.text or "I have nothing to add. What would you like to do next?")
+                return
 
-        # No tool calls → model gave final answer
-        if not response_message.tool_calls:
-            return response_message.content or "Analysis complete."
+            # Text written before a tool call is thinking aloud, not the answer
+            if started:
+                yield event("clear_text")
+            for step, name, result in run_calls(turn, TOOL_MAP, run_tool, db, openai_messages):
+                yield step
+                if name == "create_campaign" and result and not result.get("error"):
+                    yield event("campaign", id=result["campaign_id"], name=result["name"],
+                                count=result["segment_size"])
+        yield event("error", message="The agent ran out of steps. Try a simpler request.")
+    except Exception as exc:
+        print(f"[Agent] {exc}")
+        yield event("error", message=friendly_error(exc))
 
-        # Add model's response (with tool calls) to history
-        openai_messages.append(response_message)
 
-        # Execute each tool call and add results
-        for tool_call in response_message.tool_calls:
-            tool_name  = tool_call.function.name
-            tool_input = json.loads(tool_call.function.arguments)
-            result_str = run_tool(tool_name, tool_input, db)
-            result_str = result_str[:1500]  # guard against Groq 8k TPM limit
-
-            # Add tool result — OpenAI format
-            openai_messages.append({
-                "role": "tool",
-                "tool_call_id": tool_call.id,  # must match the tool_call's id
-                "content": result_str,
-            })
-
-    return "Analysis complete. What would you like to do next?"
+def run_react_loop(messages: list, db: Session, max_iterations: int = 10) -> str:
+    """Run the agent and return only its final answer."""
+    for item in react_events(messages, db, max_iterations):
+        if item["type"] == "reply":
+            return item["text"]
+        if item["type"] == "error":
+            return item["message"]
 
 
 # ─────────────────────────────────────────────
@@ -669,4 +686,63 @@ async def create_campaign_from_chat(req: CreateCampaignRequest, db: Session = De
         "opportunity_type": req.opportunity_type,
         "ai_reasoning": "Created via AI campaign builder"
     }, db)
+    return result
+
+
+def stream_lines(events):
+    """Send events to the browser as they happen, one JSON object per line."""
+    from app.core.database import SessionLocal
+
+    def lines():
+        db = SessionLocal()
+        try:
+            for item in events(db):
+                yield json.dumps(item, default=str) + "\n"
+        finally:
+            db.close()
+
+    return StreamingResponse(
+        lines(),
+        media_type="application/x-ndjson",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@router.post("/draft")
+def draft_campaign(req: DraftRequest):
+    """Draft a campaign for an opportunity, streaming each step."""
+    return stream_lines(lambda db: draft_events(req.opportunity_id, db, client, GROQ_MODEL, TOOLS, run_tool))
+
+
+@router.post("/chat/stream")
+def agent_chat_stream(req: ChatRequest):
+    """Same agent as /chat, streaming each step and the answer as it is written."""
+    messages = (list(req.conversation_history) + [{"role": "user", "content": req.message}])[-6:]
+
+    def events(db):
+        for item in react_events(messages, db):
+            yield item
+            if item["type"] == "reply":
+                yield event("history", messages=messages + [{"role": "assistant", "content": item["text"]}])
+
+    return stream_lines(events)
+
+
+@router.post("/approve")
+def approve_draft(req: ApproveDraftRequest, db: Session = Depends(get_db)):
+    """Save an approved draft as a campaign for the customers the marketer approved. Does not send it."""
+    definition = get_definition(req.opportunity_id)
+    if not definition:
+        raise HTTPException(status_code=404, detail="Opportunity not found")
+    result = execute_create_campaign({
+        **definition["criteria"],
+        "name": req.campaign_name,
+        "message_template": req.message_template,
+        "opportunity_type": definition["opportunity_type"],
+        "ai_reasoning": req.reasoning,
+        "revenue_rate": definition["rate"],
+        "only_customer_ids": req.customer_ids,
+    }, db)
+    if "error" in result:
+        raise HTTPException(status_code=409, detail=result["error"])
     return result
